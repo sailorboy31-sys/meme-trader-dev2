@@ -681,12 +681,12 @@ function updateIndicators() {
 function updateMarkers() {
   if (!selectedMint || !candleSeries) return;
   const markers = [];
-  state.positions.filter(p => p.mint === selectedMint).forEach(p => {
+  state.positions.filter(p => (p.trackMint || p.mint) === selectedMint).forEach(p => {
     const t = Math.floor(new Date(p.entryTime).getTime() / 1000);
     const isLong = p.side === 'buy' || p.side === 'long';
     markers.push({ time: t, position: isLong ? 'belowBar' : 'aboveBar', color: isLong ? '#10b981' : '#f43f5e', shape: isLong ? 'arrowUp' : 'arrowDown', text: 'Entry ' + formatPrice(p.entryPrice) });
   });
-  state.history.filter(h => h.mint === selectedMint).forEach(h => {
+  state.history.filter(h => (h.trackMint || h.mint) === selectedMint).forEach(h => {
     const exitT = Math.floor(new Date(h.exitTime).getTime() / 1000);
     const isLong = h.side === 'buy' || h.side === 'long';
     markers.push({ time: exitT, position: isLong ? 'aboveBar' : 'belowBar', color: '#fbbf24', shape: 'circle', text: 'Exit ' + formatPrice(h.exitPrice) });
@@ -1430,7 +1430,8 @@ async function executePoolClose() {
     if (pct >= 100) {
       if (rec) {
         const realized = BigInt(rec.proceeds) - BigInt(rec.buyCost || 0) - r.buyCost;
-        state.history.unshift({ symbol: (n.borrowSymbol || 'MEME') + ' (pool ' + n.label + ')', side: 'short', mint: n.borrowMint, realizedPnl: Number(realized) / 10 ** before.dColl, entryTime: rec.openedAt, entryPrice: rec.entryPriceUsd, exitPrice, exitTime: new Date().toISOString(), sigs: [r.buySig, r.closeSig].filter(Boolean) });
+        const coin = trackedCoinMeta();
+        state.history.unshift({ symbol: (coin.symbol ? coin.symbol + ' (pool ' + n.label + ')' : (n.borrowSymbol || 'MEME') + ' (pool ' + n.label + ')'), side: 'short', mint: coin.mint || n.borrowMint, trackMint: coin.mint, realizedPnl: Number(realized) / 10 ** before.dColl, entryTime: rec.openedAt, entryPrice: rec.entryPriceUsd, exitPrice, exitTime: new Date().toISOString(), sigs: [r.buySig, r.closeSig].filter(Boolean) });
         setRec(null); renderHistory();
       }
       recordPoolCover({ priceUsd: exitPrice, mint: n.borrowMint, pct: 100, full: true, entryTime: rec && rec.openedAt, entryPrice: rec && rec.entryPriceUsd, remainingRaw: '0' });
@@ -1643,6 +1644,49 @@ function syncOpenButtonLabel() {
 function bookStore() { state.poolBooks = state.poolBooks || {}; return state.poolBooks; }
 function getBook() { return bookStore()[recKey()] || { open: false, qtyRaw: '0', avgEntryPrice: 0, avgEntryMc: 0, fills: [] }; }
 function setBook(b) { bookStore()[recKey()] = b; saveState(); }
+// Pool shorts are stored under the wallet+pool key, but their chart marks belong to the *tracked* coin
+// (FOLD, QROLL, …), not the test MEME mint. Tag each fill with trackMint and only draw it on that coin's chart.
+function trackedCoinMeta() {
+  const t = (typeof currentTrack !== 'undefined' && currentTrack) || null;
+  if (t && t.mint) return { mint: t.mint, symbol: t.symbol || t.name || 'TOKEN' };
+  return { mint: null, symbol: null };
+}
+function tradeCoinMint(t) {
+  if (!t) return null;
+  if (t.trackMint) return t.trackMint;
+  const borrow = NETWORKS[network] && NETWORKS[network].borrowMint;
+  if (t.mint && t.mint !== borrow) return t.mint;
+  return null; // legacy records saved only as the test MEME mint
+}
+function chartCoinMint() {
+  if (selectedMint) return selectedMint;
+  const t = (typeof currentTrack !== 'undefined' && currentTrack) || null;
+  if (t && t.mint) return t.mint;
+  return (NETWORKS[network] && NETWORKS[network].borrowMint) || null;
+}
+function tradeBelongsToChart(t) {
+  const chart = chartCoinMint();
+  const mine = tradeCoinMint(t);
+  if (mine) return !!chart && mine === chart;
+  // Untagged legacy shorts: show only on the bare test-MEME pool chart, never on another live coin.
+  const borrow = NETWORKS[network] && NETWORKS[network].borrowMint;
+  return isPoolChart() && (!selectedMint || selectedMint === borrow);
+}
+function priceLinesBelongToChart() {
+  if (!isActiveTradeChart()) return false;
+  const book = (typeof getBook === 'function') ? getBook() : null;
+  const bookMint = book && (book.trackMint || tradeCoinMint(book));
+  const chart = chartCoinMint();
+  if (bookMint) return bookMint === chart;
+  const t = (typeof currentTrack !== 'undefined' && currentTrack) || null;
+  if (t && t.mint) return t.mint === chart;
+  return isPoolChart();
+}
+function clearChartMarkers() {
+  try { if (candleSeries) candleSeries.setMarkers([]); } catch (e) {}
+  const legend = document.getElementById('chartMarksLegend');
+  if (legend) legend.innerHTML = '';
+}
 
 function formatMc(n) {
   if (!n && n !== 0) return '—';
@@ -1910,6 +1954,7 @@ function clearPoolPriceLines() {
 }
 function beginMarketChart(pair) {
   try { clearPoolPriceLines(); } catch (e) {}
+  try { clearChartMarkers(); } catch (e) {}
   poolChartReady = false;
   if (tfSeconds(currentTimeframe) < 60) {
     currentTimeframe = '1m';
@@ -2098,9 +2143,13 @@ function recordPoolEntry(opts) {
   const price = opts.priceUsd, mc = opts.mc !== undefined ? opts.mc : marketCapUsd(price);
   const qtyRaw = (opts.qtyRaw != null) ? String(opts.qtyRaw) : '0';
   const adding = !!opts.adding;
+  const coin = trackedCoinMeta();
+  const trackMint = opts.trackMint || coin.mint || null;
+  const trackSymbol = opts.trackSymbol || coin.symbol || null;
   trades.push({
     id: opts.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 5)),
     mint: opts.mint || NETWORKS[network].borrowMint,
+    trackMint, trackSymbol,
     side: 'short', open: true, adding,
     entryTime: opts.entryTime || new Date().toISOString(),
     entryPrice: price, entryMc: mc, qtyRaw,
@@ -2123,6 +2172,7 @@ function recordPoolEntry(opts) {
   book.avgEntryMc = marketCapUsd(book.avgEntryPrice);
   book.qtyRaw = (oldQty + added).toString();
   book.open = true;
+  if (trackMint) { book.trackMint = trackMint; book.trackSymbol = trackSymbol; }
   setBook(book);
   return trades[trades.length - 1];
 }
@@ -2131,15 +2181,23 @@ function recordPoolCover(opts) {
   const price = opts.priceUsd, mc = opts.mc !== undefined ? opts.mc : marketCapUsd(price);
   const opens = trades.filter(t => t.open);
   const open = opens.length ? opens[opens.length - 1] : null;
+  const coin = trackedCoinMeta();
+  const trackMint = opts.trackMint || coin.mint || (open && open.trackMint) || null;
+  const trackSymbol = opts.trackSymbol || coin.symbol || (open && open.trackSymbol) || null;
   if (open && (opts.full !== false)) {
     const when = opts.exitTime || new Date().toISOString();
-    for (const t of opens) { t.open = false; t.exitTime = when; t.exitPrice = price; t.exitMc = mc; t.coverPct = opts.pct || 100; }
+    for (const t of opens) {
+      t.open = false; t.exitTime = when; t.exitPrice = price; t.exitMc = mc; t.coverPct = opts.pct || 100;
+      if (trackMint && !t.trackMint) { t.trackMint = trackMint; t.trackSymbol = trackSymbol; }
+    }
   } else if (open && opts.full === false) {
     open.covers = open.covers || [];
     open.covers.push({ time: opts.exitTime || new Date().toISOString(), price, mc, pct: opts.pct });
+    if (trackMint && !open.trackMint) { open.trackMint = trackMint; open.trackSymbol = trackSymbol; }
   } else {
     trades.push({
       id: opts.id || Date.now().toString(36), mint: opts.mint || NETWORKS[network].borrowMint,
+      trackMint, trackSymbol,
       side: 'short', open: false,
       entryTime: opts.entryTime, entryPrice: opts.entryPrice, entryMc: opts.entryMc,
       exitTime: opts.exitTime || new Date().toISOString(), exitPrice: price, exitMc: mc, coverPct: opts.pct || 100,
@@ -2183,8 +2241,7 @@ function markerBucket(iso) {
   return Math.floor(t / tfSeconds(currentTimeframe || '15s')) * tfSeconds(currentTimeframe || '15s');
 }
 function collectPoolMarkers() {
-  const mint = NETWORKS[network] && NETWORKS[network].borrowMint;
-  const trades = getPoolTrades().filter(t => !mint || t.mint === mint);
+  const trades = getPoolTrades().filter(tradeBelongsToChart);
   const byTime = new Map();
   const add = (time, item) => { if (time == null) return; const a = byTime.get(time) || []; a.push(item); byTime.set(time, a); };
   for (const t of trades) {
@@ -2242,9 +2299,10 @@ function setPoolChartMarkers() {
   candleSeries.setMarkers(markers);
   const legend = document.getElementById('chartMarksLegend');
   if (!legend) return;
-  const trades = getPoolTrades();
+  const trades = getPoolTrades().filter(tradeBelongsToChart);
   const book = getBook();
-  const avg = (book && book.open && book.avgEntryPrice) ? `<span class="mark-avg">Avg entry ${formatPrice(book.avgEntryPrice)}</span>` : '';
+  const bookOnChart = !!(book && book.open && priceLinesBelongToChart());
+  const avg = (bookOnChart && book.avgEntryPrice) ? `<span class="mark-avg">Avg entry ${formatPrice(book.avgEntryPrice)}</span>` : '';
   if (!trades.length && !avg) { legend.innerHTML = ''; return; }
   const rows = trades.slice(-8).map(t => {
     const entry = t.entryTime ? `<span class="mark-entry">${t.adding ? 'Add' : 'Entry'} ${formatPrice(t.entryPrice)} · ${new Date(t.entryTime).toLocaleTimeString()}${t.entryMc ? ' · MC ' + formatMc(t.entryMc) : ''}</span>` : '';
@@ -2347,7 +2405,8 @@ function updatePriceLines() {
   try { updatePriceLinesInner(); } catch (e) { console.error('updatePriceLines', e); }
 }
 function updatePriceLinesInner() {
-  if (!isActiveTradeChart() || !candleSeries) return;
+  if (!candleSeries) return;
+  if (!priceLinesBelongToChart()) { clearPoolPriceLines(); return; }
   const book = (typeof getBook === 'function') ? getBook() : null;
   const s = poolState;
   const avgVal = (book && book.open && book.avgEntryPrice > 0) ? chartValue(book.avgEntryPrice) : null;
@@ -2485,6 +2544,7 @@ if (typeof selectPair === 'function' && !window.__poolSelectHooked) {
 }
 updateMarkers = function() {
   if (isActiveTradeChart()) { setPoolChartMarkers(); return; }
+  try { clearChartMarkers(); } catch (e) {}
   if (_updateMarkersOrig) return _updateMarkersOrig();
 };
 if (typeof updateIndicators === 'function' && !window.__poolIndHooked) {
