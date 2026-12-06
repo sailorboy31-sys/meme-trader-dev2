@@ -178,22 +178,29 @@ export class Keeper extends DurableObject {
   }
 
   // -- live coin
+  // Live USD price of the tracked coin. Several free sources, because Cloudflare's shared egress IPs are often
+  // rate-limited (HTTP 429) by any single one. A source that answers 429 is skipped for 45 s.
   async fetchLive(track) {
-    try {
-      const r = await fetch('https://api.dexscreener.com/tokens/v1/solana/' + encodeURIComponent(track.mint), { headers: { accept: 'application/json' } });
-      if (r.ok) {
-        const d = await r.json(); const pairs = (Array.isArray(d) ? d : (d && d.pairs) || []).filter(x => x && Number(x.priceUsd) > 0);
-        pairs.sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) - ((a.liquidity && a.liquidity.usd) || 0));
-        if (pairs[0]) return { usd: Number(pairs[0].priceUsd), marketCap: Number(pairs[0].marketCap || pairs[0].fdv || 0) };
-      }
-    } catch (e) {}
-    if (track.pairAddress) {
-      const r = await fetch('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + encodeURIComponent(track.pairAddress), { headers: { accept: 'application/json' } });
-      if (!r.ok) throw Error('gecko HTTP ' + r.status);
-      const a = ((await r.json()).data || {}).attributes || {}; const usd = Number(a.base_token_price_usd);
-      if (usd > 0) return { usd, marketCap: Number(a.fdv_usd || a.market_cap_usd || 0) };
+    const why = []; this.skip = this.skip || {};
+    const HDR = { accept: 'application/json' };
+    const dexPairs = d => (Array.isArray(d) ? d : (d && d.pairs) || []).filter(x => x && Number(x.priceUsd) > 0 && (!x.chainId || x.chainId === 'solana'))
+      .sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) - ((a.liquidity && a.liquidity.usd) || 0));
+    const sources = [
+      ['dexscreener', async () => { const r = await fetch('https://api.dexscreener.com/tokens/v1/solana/' + encodeURIComponent(track.mint), { headers: HDR }); if (!r.ok) return [r.status]; const p = dexPairs(await r.json())[0]; return p ? { usd: Number(p.priceUsd), marketCap: Number(p.marketCap || p.fdv || 0) } : [0]; }],
+      ['dexscreener2', async () => { const r = await fetch('https://api.dexscreener.com/latest/dex/tokens/' + encodeURIComponent(track.mint), { headers: HDR }); if (!r.ok) return [r.status]; const p = dexPairs(await r.json())[0]; return p ? { usd: Number(p.priceUsd), marketCap: Number(p.marketCap || p.fdv || 0) } : [0]; }],
+      ['raydium', async () => { const r = await fetch('https://api-v3.raydium.io/mint/price?mints=' + encodeURIComponent(track.mint), { headers: HDR }); if (!r.ok) return [r.status]; const v = Number(((await r.json()).data || {})[track.mint]); return v > 0 ? { usd: v, marketCap: 0 } : [0]; }],
+      ['gecko', async () => { if (!track.pairAddress) return [0]; const r = await fetch('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + encodeURIComponent(track.pairAddress), { headers: HDR }); if (!r.ok) return [r.status]; const a = ((await r.json()).data || {}).attributes || {}; const v = Number(a.base_token_price_usd); return v > 0 ? { usd: v, marketCap: Number(a.fdv_usd || a.market_cap_usd || 0) } : [0]; }],
+    ];
+    if (track.src) sources.sort((a, b) => (b[0] === track.src) - (a[0] === track.src)); // keep using the source the anchor was taken from while it answers
+    for (const [name, fn] of sources) {
+      if (this.skip[name] && now() < this.skip[name]) { why.push(name + ' backing off'); continue; }
+      try {
+        const r = await fn();
+        if (Array.isArray(r)) { why.push(name + (r[0] ? ' HTTP ' + r[0] : ' no price')); if (r[0] === 429 || r[0] === 403) this.skip[name] = now() + 45000; continue; }
+        return { ...r, src: name };
+      } catch (e) { why.push(name + ' ' + String(e.message).slice(0, 40)); }
     }
-    throw Error('no live price source answered');
+    throw Error('no live price source answered (' + why.join('; ') + ')');
   }
   decodePos(d) {
     if (!POSITION_DISC.every((b, i) => d[i] === b)) return null;
@@ -242,7 +249,7 @@ export class Keeper extends DurableObject {
       if (j.mode === 'live') {
         const live = await this.fetchLive(cur).catch(() => { throw err('the live price feed is not answering; try again in a moment', 502); });
         this.filt.reset(live.usd); this.filtMint = cur.mint;
-        Object.assign(cur, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || cur.anchorMarketCap, marketUsd: live.usd, marketAt: now(), holdReason: null, startedAt: now() });
+        Object.assign(cur, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || cur.anchorMarketCap, src: live.src, marketUsd: live.usd, marketAt: now(), holdReason: null, startedAt: now() });
       } else cur.mode = 'manual';
       this.track = cur; await this.saveTrack(true); return this.trackStatus();
     }
@@ -253,10 +260,10 @@ export class Keeper extends DurableObject {
     if (opens.length && !cur) throw err('A short is already open on the test MEME at its manual price. Close it before switching the pool to a live token.', 409, { code: 'open-short', tracked: { mint: null, symbol: 'MEME' }, openPositions: opens.length });
     if (cur && cur.mint === mint && (cur.mode || 'live') === 'live') return this.trackStatus();
     const next = { mint, symbol: String(j.symbol || 'TOKEN').replace(/[^\w .-]/g, '').slice(0, 24), name: String(j.name || j.symbol || 'TOKEN').replace(/[^\w .-]/g, '').slice(0, 64), pairAddress: isAddr(j.pairAddress) ? String(j.pairAddress) : null };
-    const live = await this.fetchLive(next).catch(() => { throw err('could not read that token\'s live price (DexScreener); nothing was changed', 502); });
+    const live = await this.fetchLive(next).catch(e => { throw err('could not read that token\'s live price (' + String(e && e.message).slice(0, 120) + '); nothing was changed', 502); });
     if (!(live.usd > 0)) throw err('that token has no live price', 502);
     this.filt.reset(live.usd); this.filtMint = mint;
-    Object.assign(next, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || 0, marketUsd: live.usd, marketAt: now(), startedAt: now() });
+    Object.assign(next, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || 0, src: live.src, marketUsd: live.usd, marketAt: now(), startedAt: now() });
     this.track = next; await this.saveTrack(true);
     console.log('tracking started', next.symbol, mint, 'anchor pool $' + next.anchorPoolUsd, 'live $' + live.usd);
     return this.trackStatus();
@@ -265,6 +272,11 @@ export class Keeper extends DurableObject {
     const t = this.track; if (!t || (t.mode || 'live') !== 'live') return;
     if (this.filtMint !== t.mint) { this.filt.reset(t.marketUsd || null); this.filtMint = t.mint; }
     let live; try { live = await this.fetchLive(t); } catch (e) { console.log('track feed skip:', String(e.message).slice(0, 120)); return; }
+    if (live.src !== t.src) { // another source answered: its price level differs slightly, so rebase the anchor to avoid a false jump
+      console.log('track source', t.src, '->', live.src);
+      if (t.marketUsd > 0 && live.usd > 0) { t.anchorLiveUsd = t.anchorLiveUsd * live.usd / t.marketUsd; this.filt.reset(live.usd); }
+      t.src = live.src;
+    }
     const usd = this.filt.accept(live.usd); if (usd == null) { console.log('track: held a suspicious reading', live.usd); return; }
     t.marketUsd = usd; t.marketAt = now(); if (live.marketCap > 0) t.marketCap = live.marketCap;
     if (now() - this.lastBalCheck > 60000) { this.lastBalCheck = now(); this.lowSol = (await this.rpc('getBalance', [this.priceKey.address, { commitment: 'confirmed' }]).then(r => r.value / 1e9).catch(() => 1)) < 0.03; }

@@ -13,7 +13,8 @@
     "collateralSymbol": "USDC",
     "borrowSymbol": "MEME",
     "desk": "C8bjpDY2cuwEUjwbCWWXBriMEokvwCzhjqvrijL1ZCtL",
-    "servicesUrl": "",
-    "testOnly": true
+    "servicesUrl": "https://meme-trader-devnet.sailorboy-memetrader.workers.dev",
+    "testOnly": true,
+    "rpcFallback": "https://meme-trader-devnet.sailorboy-memetrader.workers.dev/rpc"
   }
 }

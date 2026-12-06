@@ -27,6 +27,12 @@ Without it the Worker falls back to OnFinality's keyless public devnet endpoint,
 | SQLite rows written | ≈ 30,000 | 100,000 |
 | Worker requests | ≈ 25,000 | 100,000 |
 
+Deployed at https://meme-trader-devnet.sailorboy-memetrader.workers.dev (account: workers.dev subdomain `sailorboy-memetrader`).
+
+Live prices come from DexScreener, then DexScreener (latest API), Raydium and GeckoTerminal; Cloudflare's shared IPs get 429s from any single source, so a source that answers 429 is skipped for 45 s. The tracker keeps using the source its anchor came from and rebases the anchor when it has to switch (no false jump).
+
+Note: after `wrangler deploy` the already-running Durable Object picks up new code after a short delay (seconds to a few minutes).
+
 ## Deploy (one time)
 ```
 cd worker && npm ci
@@ -35,7 +41,7 @@ export CLOUDFLARE_ACCOUNT_ID=...
 npx wrangler secret put PRICE_AUTHORITY_KEY   # paste the 64-number JSON array
 npx wrangler secret put FAUCET_KEY
 npx wrangler secret put DESK_KEY
-npx wrangler secret put RPC_URL               # https://devnet.helius-rpc.com/?api-key=...
+npx wrangler secret put RPC_URL               # https://devnet.helius-rpc.com/?api-key=...  (pipe it from a file; never echo it)
 npx wrangler deploy
 ```
 The Worker checks that each key matches the expected public address and that the RPC is devnet (genesis hash).

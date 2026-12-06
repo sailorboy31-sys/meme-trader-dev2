@@ -7,6 +7,7 @@ A static copy of the Meme Trader app that short-sells a test MEME token against 
 | | |
 |---|---|
 | App (GitHub Pages) | https://sailorboy31-sys.github.io/meme-trader-dev2/ |
+| Services (Worker) | https://meme-trader-devnet.sailorboy-memetrader.workers.dev |
 | Program | `CZBiJXiYudSB4qNzCoRt2Krt65VKKBjQrMMMXKvB2hmP` (devnet) |
 | Pool | `J66xGShEzyQcNFFRwK2yK81db88h6ppJg8wz7BfKQwf1` (price freshness window 30 s) |
 | Test USDC | `8L97jbAcXFcYpCP5a4Kc7LeJ4BYhugDLhhHLVRRBc7nT` |
