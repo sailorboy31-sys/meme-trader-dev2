@@ -1,0 +1,35 @@
+# Meme Trader DEVNET services (test tokens only). Cloudflare Workers Free plan.
+# Secrets (never in this file or in git):  npx wrangler secret put PRICE_AUTHORITY_KEY | FAUCET_KEY | DESK_KEY
+name = "meme-trader-devnet"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[triggers]
+crons = ["* * * * *"]   # watchdog: keeps the Durable Object alarm loop alive
+
+[[durable_objects.bindings]]
+name = "KEEPER"
+class_name = "Keeper"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Keeper"]   # Free plan: SQLite-backed Durable Objects only
+
+[observability]
+enabled = true
+
+[vars]
+PROGRAM_ID = "CZBiJXiYudSB4qNzCoRt2Krt65VKKBjQrMMMXKvB2hmP"
+POOL = "J66xGShEzyQcNFFRwK2yK81db88h6ppJg8wz7BfKQwf1"
+COLLATERAL_MINT = "8L97jbAcXFcYpCP5a4Kc7LeJ4BYhugDLhhHLVRRBc7nT"   # test USDC (devnet)
+BORROW_MINT = "KDuBQenYRt12yu8QL4VXZqXE2Sn1pNxGJxvtqb6HkFh"       # test MEME (devnet)
+EXPECT_PRICE_AUTHORITY = "CKJNXMNDMSTsC6R9AqWkZ1br8VapKhajymyqTowSzt73"
+EXPECT_DESK = "C8bjpDY2cuwEUjwbCWWXBriMEokvwCzhjqvrijL1ZCtL"
+EXPECT_FAUCET = "4ooH8bbwN5gFg1KTaRzY1KtFL62osxDb8J7UwJnXLBPh"
+IGNORE_OWNERS = "EoWRyuByKjzR72Ug2AWmveUs37aug4KWQkYn7JkS1iR1"   # old e2e throwaway with a leftover test position
+ALLOWED_ORIGINS = "https://sailorboy31-sys.github.io"
+TICK_MS = "5000"        # keeper loop (live-coin check) every 5 s
+HEARTBEAT_MS = "15000"  # price heartbeat every 15 s (pool staleness window is 30 s)
+# RPC_URL = ""          # optional private devnet RPC (e.g. Helius free devnet key) - set as a secret if it has a key
+DRYRUN_NO_POST = "0"

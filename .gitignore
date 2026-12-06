@@ -1,0 +1,31 @@
+# Strict allowlist: only these paths can ever be committed.
+*
+!/.gitignore
+!/README.md
+!/site/
+!/site/**
+!/worker/
+!/worker/README.md
+!/worker/src/
+!/worker/src/*.js
+!/worker/test/
+!/worker/test/*.mjs
+!/worker/wrangler.toml
+!/worker/package.json
+!/worker/package-lock.json
+!/.github/
+!/.github/workflows/
+!/.github/workflows/*.yml
+# Never commit (even if allowlisted above): keys, local secrets, tool state
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+*.pem
+*keypair*.json
+*wallet*.json
+id.json
+.anchor/
+state-devnet/
+node_modules/
+.wrangler/

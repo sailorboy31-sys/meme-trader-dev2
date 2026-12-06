@@ -1,0 +1,19 @@
+{
+  "devnet": {
+    "rpc": "https://api.devnet.solana.com",
+    "programId": "CZBiJXiYudSB4qNzCoRt2Krt65VKKBjQrMMMXKvB2hmP",
+    "pool": "J66xGShEzyQcNFFRwK2yK81db88h6ppJg8wz7BfKQwf1",
+    "admin": "GgDLDkHzymv26wz6CLSennTXRMD6b2V2734CLuLYdpur",
+    "creator": "GgDLDkHzymv26wz6CLSennTXRMD6b2V2734CLuLYdpur",
+    "priceAuthority": "CKJNXMNDMSTsC6R9AqWkZ1br8VapKhajymyqTowSzt73",
+    "oracle": "manual",
+    "price": "2WXyARd6wmkeNYtujkFroHzgqmJEkQrduJLKxfBzUvDQ",
+    "collateralMint": "8L97jbAcXFcYpCP5a4Kc7LeJ4BYhugDLhhHLVRRBc7nT",
+    "borrowMint": "KDuBQenYRt12yu8QL4VXZqXE2Sn1pNxGJxvtqb6HkFh",
+    "collateralSymbol": "USDC",
+    "borrowSymbol": "MEME",
+    "desk": "C8bjpDY2cuwEUjwbCWWXBriMEokvwCzhjqvrijL1ZCtL",
+    "servicesUrl": "",
+    "testOnly": true
+  }
+}

@@ -1,0 +1,373 @@
+// Meme Trader DEVNET services on Cloudflare (Workers Free plan). TEST TOKENS ONLY, never mainnet.
+// One Durable Object ("Keeper", SQLite storage) holds the state and an alarm loop (every TICK_MS):
+//   - price keeper: heartbeat update_price every HEARTBEAT_MS (pool freshness window is 30 s), signed by the
+//     price-authority key; when a live coin is tracked, follows its % move (DexScreener, GeckoTerminal fallback)
+//   - test swap desk at the pool oracle price +/- 0.30%, test USDC faucet (1,000 per request, 5/wallet/day)
+// The Worker in front routes HTTP to the DO, answers CORS, and proxies JSON-RPC to devnet (fallback for the app).
+// Signing keys are Worker SECRETS (PRICE_AUTHORITY_KEY, FAUCET_KEY, DESK_KEY). None of them is the pool admin.
+import { DurableObject } from 'cloudflare:workers';
+import * as S from './solana-lite.js';
+import * as T from './track-core.js';
+
+const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const POSITION_DISC = [170, 188, 143, 228, 122, 64, 247, 208];
+const PRICE_DISC = [85, 228, 226, 113, 218, 91, 116, 92];
+const SCALE = 1000000000n, BPS = 10000n, FEE_BPS = 30n;
+const MIN_USD = 0.0005, MAX_USD = 0.05;
+const FAUCET_AMOUNT = 1_000n * 1_000_000n, FAUCET_PER_WALLET_DAY = 5, FAUCET_GLOBAL_DAY = 100, DAY = 86400000;
+const usdToScaled = usd => BigInt(Math.round(1e9 / usd));
+const scaledToUsd = s => 1e9 / Number(s);
+const ceilDiv = (a, b) => (a + b - 1n) / b;
+const err = (msg, status, extra) => Object.assign(Error(msg), { status }, extra || {});
+const isAddr = s => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(s || ''));
+const now = () => Date.now();
+const sleep = ms => new Promise(k => setTimeout(k, ms));
+
+function corsHeaders(env, req) {
+  const origin = req.headers.get('Origin') || '';
+  const allowed = String(env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ok = allowed.includes('*') || allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  return { 'Access-Control-Allow-Origin': ok ? origin || '*' : allowed[0] || 'null', 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Solana-Client, solana-client, ngrok-skip-browser-warning', 'Access-Control-Max-Age': '86400' };
+}
+const json = (code, body, extra) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(extra || {}) } });
+// NOTE: api.devnet.solana.com answers 403 "Your IP or provider is blocked" to Cloudflare Workers (it rejects the
+// CF-Worker header every Worker subrequest carries), so the Worker needs its own devnet RPC: RPC_URL (secret, e.g. a free
+// Helius or Alchemy devnet URL with its key). OnFinality's keyless public devnet endpoint is the rate-limited fallback.
+const rpcUrls = env => [env.RPC_URL, env.RPC_FALLBACK_URL, 'https://solana-devnet.api.onfinality.io/public'].filter((u, i, a) => u && a.indexOf(u) === i);
+
+// ---- Worker entry -------------------------------------------------------------------------------
+const rpcHits = new Map(); // per-isolate soft limiter for the RPC proxy
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url); const cors = corsHeaders(env, req);
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    let res;
+    try {
+      if (url.pathname === '/rpc') res = await rpcProxy(req, env);
+      else if (url.pathname === '/' && req.method === 'GET') res = json(200, { ok: true, service: 'meme-trader devnet services (test tokens only)', endpoints: ['/health', '/status', '/test/price', '/test/track-token', '/price/refresh', '/faucet', '/desk/swap', '/rpc'] });
+      else {
+        const stub = env.KEEPER.get(env.KEEPER.idFromName('main'));
+        const h = new Headers(req.headers); h.set('x-client-ip', req.headers.get('CF-Connecting-IP') || '?');
+        res = await stub.fetch(new Request(req.url, { method: req.method, headers: h, body: req.method === 'POST' ? await req.text() : undefined }));
+      }
+    } catch (e) { res = json(500, { error: String(e.message || e).slice(0, 300) }); }
+    const out = new Response(res.body, res); for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+    return out;
+  },
+  // Watchdog: once a minute make sure the DO alarm loop is alive (it re-arms itself every tick).
+  async scheduled(event, env, ctx) {
+    const stub = env.KEEPER.get(env.KEEPER.idFromName('main'));
+    ctx.waitUntil(stub.fetch('https://keeper/_wake', { method: 'POST' }));
+  },
+};
+async function rpcProxy(req, env) {
+  if (req.method !== 'POST') return json(405, { error: 'POST only' });
+  const ip = req.headers.get('CF-Connecting-IP') || '?', t = now();
+  const a = (rpcHits.get(ip) || []).filter(x => t - x < 60000); a.push(t); rpcHits.set(ip, a);
+  if (rpcHits.size > 5000) rpcHits.clear();
+  if (a.length > 600) return json(429, { error: 'rpc proxy: slow down' });
+  const body = await req.text(); if (body.length > 200000) return json(413, { error: 'body too large' });
+  let last;
+  for (const u of rpcUrls(env)) {
+    for (let i = 0; i < 3; i++) {
+      try {
+        const r = await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+        if (r.status !== 429 && r.status < 500) return new Response(r.body, { status: r.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+        last = r.status;
+      } catch (e) { last = e.message; }
+      await sleep(300 * 2 ** i);
+    }
+  }
+  return json(502, { error: 'rpc proxy: upstream ' + last });
+}
+
+// ---- Durable Object -------------------------------------------------------------------------------
+export class Keeper extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.env = env; this.rpc = S.rpcClient(rpcUrls(env));
+    this.tickMs = Math.max(3000, Number(env.TICK_MS || 5000)); this.heartbeatMs = Math.max(5000, Number(env.HEARTBEAT_MS || 15000));
+    this.dryrun = env.DRYRUN_NO_POST === '1';
+    this.lastPost = { at: 0, sig: null, price: null }; this.posting = null; this.hits = new Map();
+    this.oracleCache = null; this.posCache = { t: 0, list: [], ok: false }; this.lowSol = false; this.lastBalCheck = 0;
+    this.filt = T.makeFilter(); this.filtMint = null; this.tickBusy = false; this.lastTrackWrite = 0; this.stats = { posts: 0, fails: 0, since: now() };
+    this.ready = ctx.blockConcurrencyWhile(() => this.init());
+  }
+  async init() {
+    const e = this.env;
+    const cfg = { programId: e.PROGRAM_ID, pool: e.POOL, collateralMint: e.COLLATERAL_MINT, borrowMint: e.BORROW_MINT };
+    for (const [k, v] of Object.entries(cfg)) if (!isAddr(v)) throw Error('config var missing: ' + k);
+    this.cfg = cfg;
+    this.priceKey = await S.loadKey(e.PRICE_AUTHORITY_KEY, 'PRICE_AUTHORITY_KEY');
+    this.faucetKey = await S.loadKey(e.FAUCET_KEY, 'FAUCET_KEY');
+    this.deskKey = await S.loadKey(e.DESK_KEY, 'DESK_KEY');
+    if (e.EXPECT_PRICE_AUTHORITY && this.priceKey.address !== e.EXPECT_PRICE_AUTHORITY) throw Error('PRICE_AUTHORITY_KEY is not ' + e.EXPECT_PRICE_AUTHORITY);
+    if (e.EXPECT_DESK && this.deskKey.address !== e.EXPECT_DESK) throw Error('DESK_KEY is not ' + e.EXPECT_DESK);
+    if (e.EXPECT_FAUCET && this.faucetKey.address !== e.EXPECT_FAUCET) throw Error('FAUCET_KEY is not ' + e.EXPECT_FAUCET);
+    this.priceAcc = await S.findPda([new TextEncoder().encode('price'), S.pk(cfg.pool)], cfg.programId);
+    this.deskAtas = { [cfg.collateralMint]: await S.ata(this.deskKey.address, cfg.collateralMint), [cfg.borrowMint]: await S.ata(this.deskKey.address, cfg.borrowMint) };
+    this.faucetAta = await S.ata(this.faucetKey.address, cfg.collateralMint);
+    this.ignore = new Set(String(e.IGNORE_OWNERS || '').split(',').map(s => s.trim()).filter(Boolean));
+    const st = this.ctx.storage;
+    this.target = (await st.get('target')) || null; // scaled price string
+    this.track = (await st.get('track')) || null;
+    this.lastOpens = (await st.get('lastOpens')) || [];
+  }
+  async ensureNetwork() {
+    if (this.networkOk) return;
+    const g = await this.rpc('getGenesisHash');
+    if (g !== DEVNET_GENESIS) throw Error('RPC is not Solana devnet (genesis ' + g + '); refusing');
+    if (!this.target) { const o = await this.oracle(true); this.target = o.price.toString(); await this.ctx.storage.put('target', this.target); } // first boot: start at the on-chain price (no jump)
+    this.networkOk = true;
+  }
+  async ensureAlarm() { if ((await this.ctx.storage.getAlarm()) == null) await this.ctx.storage.setAlarm(now() + 1000); }
+  async setTarget(scaled) { this.target = scaled.toString(); await this.ctx.storage.put('target', this.target); }
+  async saveTrack(force) { if (force || now() - this.lastTrackWrite > 15000) { this.lastTrackWrite = now(); await this.ctx.storage.put('track', this.track); } }
+  limited(ip, bucket, max, windowMs) {
+    const k = bucket + '|' + ip, t = now(); const a = (this.hits.get(k) || []).filter(x => t - x < windowMs); a.push(t); this.hits.set(k, a);
+    if (this.hits.size > 2000) this.hits.clear(); return a.length > max;
+  }
+
+  // -- chain reads
+  async oracle(fresh) {
+    if (!fresh && this.oracleCache && now() - this.oracleCache.at < 3500) return this.oracleCache;
+    const r = await this.rpc('getMultipleAccounts', [[S.b58encode(this.priceAcc), S.b58encode(S.CLOCK_SYSVAR)], { encoding: 'base64', commitment: 'confirmed' }]);
+    const [pi, ci] = r.value; if (!pi) throw Error('price account not found');
+    const pd = S.unb64(pi.data[0]), cd = S.unb64(ci.data[0]);
+    if (!PRICE_DISC.every((b, i) => pd[i] === b)) throw Error('not a PriceAccount');
+    const price = S.rdU(pd, 40, 16), updatedAt = S.rdI64(pd, 56), clock = S.rdI64(cd, 32);
+    this.oracleCache = { price, age: Number(clock - updatedAt), at: now() };
+    return this.oracleCache;
+  }
+  async tokenAmount(addr) {
+    const r = await this.rpc('getAccountInfo', [S.b58encode(addr), { encoding: 'base64', commitment: 'confirmed' }]);
+    return r.value ? S.rdU(S.unb64(r.value.data[0]), 64, 8) : 0n;
+  }
+  async sendTx(bytes) { return this.rpc('sendTransaction', [S.b64(bytes), { encoding: 'base64', preflightCommitment: 'processed', maxRetries: 5 }]); }
+  async confirm(sig, ms) {
+    const until = now() + ms; await sleep(900);
+    while (now() < until) {
+      const r = await this.rpc('getSignatureStatuses', [[sig]]); const s = r.value[0];
+      if (s && s.err) throw Error('transaction failed: ' + JSON.stringify(s.err));
+      if (s && (s.confirmationStatus === 'confirmed' || s.confirmationStatus === 'finalized')) return true;
+      await sleep(900);
+    }
+    throw Error('not confirmed after ' + Math.round(ms / 1000) + 's');
+  }
+  async blockhash() { return (await this.rpc('getLatestBlockhash', [{ commitment: 'confirmed' }])).value; }
+
+  // -- price posting (price-authority key)
+  postPrice(force, waitMs = 20000) {
+    if (this.posting) return this.posting;
+    if (!force && now() - this.lastPost.at < 4000) return Promise.resolve(this.lastPost);
+    this.posting = (async () => {
+      const target = BigInt(this.target); const bh = await this.blockhash();
+      const tx = await S.buildTx(this.priceKey.address, [S.updatePriceIx(this.cfg.programId, this.cfg.pool, this.priceAcc, this.priceKey.address, target)], bh.blockhash, [this.priceKey]);
+      if (this.dryrun) {
+        const sim = await this.rpc('simulateTransaction', [S.b64(tx.bytes), { encoding: 'base64', sigVerify: true, commitment: 'confirmed' }]);
+        if (sim.value.err) throw Error('dry-run simulate failed: ' + JSON.stringify(sim.value.err) + ' ' + (sim.value.logs || []).slice(-3).join(' | '));
+        this.lastPost = { at: now(), sig: 'dryrun:' + tx.signature, price: target.toString(), simulated: true }; return this.lastPost;
+      }
+      const sig = await this.sendTx(tx.bytes);
+      this.lastPost = { at: now(), sig, price: target.toString(), confirmed: false };
+      try { await this.confirm(sig, waitMs); this.lastPost.confirmed = true; this.stats.posts++; } catch (e) { this.stats.fails++; throw e; }
+      this.oracleCache = null; return this.lastPost;
+    })().finally(() => { this.posting = null; });
+    return this.posting;
+  }
+
+  // -- live coin
+  async fetchLive(track) {
+    try {
+      const r = await fetch('https://api.dexscreener.com/tokens/v1/solana/' + encodeURIComponent(track.mint), { headers: { accept: 'application/json' } });
+      if (r.ok) {
+        const d = await r.json(); const pairs = (Array.isArray(d) ? d : (d && d.pairs) || []).filter(x => x && Number(x.priceUsd) > 0);
+        pairs.sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) - ((a.liquidity && a.liquidity.usd) || 0));
+        if (pairs[0]) return { usd: Number(pairs[0].priceUsd), marketCap: Number(pairs[0].marketCap || pairs[0].fdv || 0) };
+      }
+    } catch (e) {}
+    if (track.pairAddress) {
+      const r = await fetch('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + encodeURIComponent(track.pairAddress), { headers: { accept: 'application/json' } });
+      if (!r.ok) throw Error('gecko HTTP ' + r.status);
+      const a = ((await r.json()).data || {}).attributes || {}; const usd = Number(a.base_token_price_usd);
+      if (usd > 0) return { usd, marketCap: Number(a.fdv_usd || a.market_cap_usd || 0) };
+    }
+    throw Error('no live price source answered');
+  }
+  decodePos(d) {
+    if (!POSITION_DISC.every((b, i) => d[i] === b)) return null;
+    return { pool: S.b58encode(d.slice(8, 40)), owner: S.b58encode(d.slice(40, 72)), collateral: S.rdU(d, 72, 8), debtShares: S.rdU(d, 80, 8) };
+  }
+  isOpen(p) { return p && p.pool === this.cfg.pool && (p.collateral > 0n || p.debtShares > 0n) && !this.ignore.has(p.owner); }
+  async recheckKnown() {
+    if (!this.lastOpens.length) return [];
+    const pdas = []; for (const row of this.lastOpens) pdas.push(S.b58encode(await S.findPda([new TextEncoder().encode('position'), S.pk(this.cfg.pool), S.pk(row.owner)], this.cfg.programId)));
+    const r = await this.rpc('getMultipleAccounts', [pdas, { encoding: 'base64', commitment: 'confirmed' }]);
+    return r.value.map(v => v && this.decodePos(S.unb64(v.data[0]))).filter(p => this.isOpen(p)).map(p => ({ owner: p.owner }));
+  }
+  async openPositions(maxAgeMs = 8000) {
+    if (this.posCache.ok && now() - this.posCache.t < maxAgeMs) return this.posCache.list;
+    let accs;
+    try { accs = await this.rpc('getProgramAccounts', [this.cfg.programId, { encoding: 'base64', commitment: 'confirmed', filters: [{ dataSize: 88 }, { memcmp: { offset: 8, bytes: this.cfg.pool } }] }]); }
+    catch (e) {
+      const known = await this.recheckKnown().catch(() => []);
+      if (known.length || this.posCache.ok) { const list = known.length ? known : this.posCache.list; this.posCache = { t: now(), list, ok: true }; return list; }
+      throw err('could not check open positions; not switching tokens', 503);
+    }
+    let list = [];
+    for (const a of accs) { const p = this.decodePos(S.unb64(a.account.data[0])); if (this.isOpen(p)) list.push({ owner: p.owner }); }
+    if (!list.length) { const known = await this.recheckKnown().catch(() => []); if (known.length) list = known; } // public devnet can return an empty set under load: fail closed
+    this.posCache = { t: now(), list, ok: true };
+    if (JSON.stringify(list) !== JSON.stringify(this.lastOpens)) { this.lastOpens = list; await this.ctx.storage.put('lastOpens', list); }
+    return list;
+  }
+  async trackStatus() {
+    const t = this.track; const o = await this.oracle().catch(() => null); const opens = await this.openPositions(30000).catch(() => this.posCache.list);
+    const poolUsd = o ? scaledToUsd(o.price) : scaledToUsd(this.target);
+    if (!t) return { ok: true, mode: 'off', mint: null, oracleUsd: poolUsd, synced: true, openPositions: opens.length, devnetMapped: true };
+    const target = t.targetUsd || scaledToUsd(this.target); const mode = t.mode || 'live';
+    const stale = !t.marketAt || now() - t.marketAt > T.STALE_MS;
+    return { ok: true, mode, mint: t.mint, symbol: t.symbol, name: t.name, pairAddress: t.pairAddress, priceUsd: t.marketUsd, marketUsd: t.marketUsd, targetUsd: target, oracleUsd: poolUsd,
+      marketCap: t.anchorMarketCap > 0 && t.anchorPoolUsd > 0 ? t.anchorMarketCap * poolUsd / t.anchorPoolUsd : null,
+      supply: t.anchorMarketCap > 0 && t.anchorPoolUsd > 0 ? t.anchorMarketCap / t.anchorPoolUsd : null,
+      synced: Math.abs(poolUsd - target) / Math.max(poolUsd, target) < 0.01, openPositions: opens.length, updatedAt: t.marketAt || null,
+      poller: mode === 'live', devnetMapped: true, scaleK: t.anchorPoolUsd / t.anchorLiveUsd, anchorPoolUsd: t.anchorPoolUsd, anchorLiveUsd: t.anchorLiveUsd,
+      changePct: t.marketUsd ? (t.marketUsd / t.anchorLiveUsd - 1) * 100 : null, feedStale: mode === 'live' && stale, holdReason: t.holdReason || null, catchingUp: !!t.catchingUp, limited: !!t.limited };
+  }
+  async applyTrackPost(j) {
+    const cur = this.track;
+    if (j && (j.mode === 'manual' || j.mode === 'live') && !j.mint) {
+      if (!cur) throw err('no token is being tracked', 400);
+      if (j.mode === 'live') {
+        const live = await this.fetchLive(cur).catch(() => { throw err('the live price feed is not answering; try again in a moment', 502); });
+        this.filt.reset(live.usd); this.filtMint = cur.mint;
+        Object.assign(cur, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || cur.anchorMarketCap, marketUsd: live.usd, marketAt: now(), holdReason: null, startedAt: now() });
+      } else cur.mode = 'manual';
+      this.track = cur; await this.saveTrack(true); return this.trackStatus();
+    }
+    const mint = String((j && j.mint) || '').trim();
+    if (!isAddr(mint)) throw err('a valid token mint is required', 400);
+    this.posCache.t = 0; const opens = await this.openPositions();
+    if (opens.length && cur && cur.mint !== mint) throw err('A short is already open on ' + (cur.symbol || cur.mint) + '. Close it before switching the pool to another token.', 409, { code: 'open-short', tracked: { mint: cur.mint, symbol: cur.symbol, name: cur.name, pairAddress: cur.pairAddress }, openPositions: opens.length });
+    if (opens.length && !cur) throw err('A short is already open on the test MEME at its manual price. Close it before switching the pool to a live token.', 409, { code: 'open-short', tracked: { mint: null, symbol: 'MEME' }, openPositions: opens.length });
+    if (cur && cur.mint === mint && (cur.mode || 'live') === 'live') return this.trackStatus();
+    const next = { mint, symbol: String(j.symbol || 'TOKEN').replace(/[^\w .-]/g, '').slice(0, 24), name: String(j.name || j.symbol || 'TOKEN').replace(/[^\w .-]/g, '').slice(0, 64), pairAddress: isAddr(j.pairAddress) ? String(j.pairAddress) : null };
+    const live = await this.fetchLive(next).catch(() => { throw err('could not read that token\'s live price (DexScreener); nothing was changed', 502); });
+    if (!(live.usd > 0)) throw err('that token has no live price', 502);
+    this.filt.reset(live.usd); this.filtMint = mint;
+    Object.assign(next, { mode: 'live', anchorPoolUsd: scaledToUsd(this.target), anchorLiveUsd: live.usd, anchorMarketCap: live.marketCap || 0, marketUsd: live.usd, marketAt: now(), startedAt: now() });
+    this.track = next; await this.saveTrack(true);
+    console.log('tracking started', next.symbol, mint, 'anchor pool $' + next.anchorPoolUsd, 'live $' + live.usd);
+    return this.trackStatus();
+  }
+  async tickTrack() {
+    const t = this.track; if (!t || (t.mode || 'live') !== 'live') return;
+    if (this.filtMint !== t.mint) { this.filt.reset(t.marketUsd || null); this.filtMint = t.mint; }
+    let live; try { live = await this.fetchLive(t); } catch (e) { console.log('track feed skip:', String(e.message).slice(0, 120)); return; }
+    const usd = this.filt.accept(live.usd); if (usd == null) { console.log('track: held a suspicious reading', live.usd); return; }
+    t.marketUsd = usd; t.marketAt = now(); if (live.marketCap > 0) t.marketCap = live.marketCap;
+    if (now() - this.lastBalCheck > 60000) { this.lastBalCheck = now(); this.lowSol = (await this.rpc('getBalance', [this.priceKey.address, { commitment: 'confirmed' }]).then(r => r.value / 1e9).catch(() => 1)) < 0.03; }
+    t.holdReason = this.lowSol ? 'price-authority wallet is low on SOL; price held' : null;
+    const r = T.nextPost({ anchorPoolUsd: t.anchorPoolUsd, anchorLiveUsd: t.anchorLiveUsd, liveUsd: usd, lastPostedUsd: scaledToUsd(this.target) });
+    t.targetUsd = r.raw; t.catchingUp = r.catchingUp; t.limited = r.raw <= T.LO * 1.0001 || r.raw >= T.HI * 0.9999;
+    if (r.post && !this.lowSol && now() - this.lastPost.at >= 2500) {
+      await this.setTarget(usdToScaled(r.next));
+      try { const p = await this.postPrice(true, 12000); t.lastPostSig = p.sig; } catch (e) { console.log('track post failed (heartbeat will retry):', String(e.message).slice(0, 160)); }
+    }
+    await this.saveTrack(false);
+  }
+  async alarm() {
+    await this.ready;
+    try {
+      await this.ensureNetwork();
+      if (!this.tickBusy) {
+        this.tickBusy = true;
+        try {
+          await this.tickTrack().catch(e => console.log('track tick error', String(e.message).slice(0, 160)));
+          if (now() - this.lastPost.at >= this.heartbeatMs && !this.lowSol) await this.postPrice(true, 12000).catch(e => console.log('heartbeat failed:', String(e.message).slice(0, 160)));
+          if (now() - this.posCache.t > 30000) await this.openPositions(30000).catch(() => {});
+        } finally { this.tickBusy = false; }
+      }
+    } catch (e) { console.log('alarm error', String(e.message || e).slice(0, 200)); }
+    finally { await this.ctx.storage.setAlarm(now() + this.tickMs); }
+  }
+
+  // -- desk + faucet
+  async swap({ owner, side, amount }) {
+    if (!isAddr(owner)) throw err('bad wallet address', 400);
+    try { amount = BigInt(amount); } catch (e) { throw err('bad amount', 400); }
+    if (amount <= 0n || amount > 10n ** 14n) throw err('bad amount', 400);
+    let o = await this.oracle(true);
+    if (o.age > 10) { await this.postPrice(true); o = await this.oracle(true); }
+    const price = o.price; const c = this.cfg;
+    let inMint, outMint, inAmount, outAmount;
+    if (side === 'sell') { inMint = c.borrowMint; outMint = c.collateralMint; inAmount = amount; outAmount = amount * SCALE / price * (BPS - FEE_BPS) / BPS; }
+    else if (side === 'buy') { inMint = c.collateralMint; outMint = c.borrowMint; outAmount = amount; inAmount = ceilDiv(ceilDiv(amount * SCALE, price) * (BPS + FEE_BPS), BPS); }
+    else throw err('side must be sell or buy', 400);
+    if (outAmount <= 0n) throw err('amount too small', 400);
+    if ((await this.tokenAmount(this.deskAtas[outMint])) < outAmount) throw err('the test desk is out of that token; ask the operator to refill it', 409);
+    const ixs = [await S.createAtaIdempotentIx(owner, owner, outMint),
+      S.tokenTransferIx(await S.ata(owner, inMint), this.deskAtas[inMint], owner, inAmount),
+      S.tokenTransferIx(this.deskAtas[outMint], await S.ata(owner, outMint), this.deskKey.address, outAmount)];
+    const bh = await this.blockhash();
+    const tx = await S.buildTx(owner, ixs, bh.blockhash, [this.deskKey]);
+    return { tx: S.b64(tx.bytes), inAmount: inAmount.toString(), outAmount: outAmount.toString(), inMint, outMint, desk: this.deskKey.address, oraclePrice: price.toString(), oracleAge: o.age, feeBps: Number(FEE_BPS), lastValidBlockHeight: bh.lastValidBlockHeight };
+  }
+  async faucet({ owner }) {
+    if (!isAddr(owner)) throw err('bad wallet address', 400);
+    let pkb; try { pkb = S.pk(owner); } catch (e) { throw err('bad wallet address', 400); }
+    if (!S.isOnCurve(pkb)) throw err('that is not a wallet address', 400);
+    const t = now(); const st = this.ctx.storage;
+    const mine = ((await st.get('faucet:' + owner)) || []).filter(x => t - x < DAY);
+    const global = ((await st.get('faucet:global')) || []).filter(x => t - x < DAY);
+    if (mine.length >= FAUCET_PER_WALLET_DAY) throw err(`faucet limit: ${FAUCET_PER_WALLET_DAY} requests per wallet per day`, 429);
+    if (global.length >= FAUCET_GLOBAL_DAY) throw err('faucet is out for today', 429);
+    mine.push(t); global.push(t); await st.put({ ['faucet:' + owner]: mine, 'faucet:global': global });
+    const c = this.cfg;
+    const ixs = [await S.createAtaIdempotentIx(this.faucetKey.address, owner, c.collateralMint), S.tokenTransferIx(this.faucetAta, await S.ata(owner, c.collateralMint), this.faucetKey.address, FAUCET_AMOUNT)];
+    const bh = await this.blockhash(); const tx = await S.buildTx(this.faucetKey.address, ixs, bh.blockhash, [this.faucetKey]);
+    if (this.dryrun) {
+      const sim = await this.rpc('simulateTransaction', [S.b64(tx.bytes), { encoding: 'base64', sigVerify: true, commitment: 'confirmed' }]);
+      if (sim.value.err) throw err('dry-run simulate failed: ' + JSON.stringify(sim.value.err), 500);
+      return { ok: true, sol: 0, usdc: Number(FAUCET_AMOUNT / 1_000_000n), sig: 'dryrun:' + tx.signature, simulated: true };
+    }
+    const sig = await this.sendTx(tx.bytes); await this.confirm(sig, 25000);
+    return { ok: true, sol: 0, usdc: Number(FAUCET_AMOUNT / 1_000_000n), sig };
+  }
+
+  async fetch(req) {
+    await this.ready;
+    const url = new URL(req.url); const ip = req.headers.get('x-client-ip') || '?';
+    try {
+      await this.ensureAlarm();
+      if (url.pathname === '/_wake') return json(200, { ok: true });
+      await this.ensureNetwork();
+      if (req.method === 'GET') {
+        if (url.pathname === '/health') return json(200, { ok: true, network: 'devnet', pool: this.cfg.pool, dryrun: this.dryrun });
+        if (url.pathname === '/test/price') return json(200, { usd: scaledToUsd(this.target), min: MIN_USD, max: MAX_USD, devnetTest: true });
+        if (url.pathname === '/status') { const o = await this.oracle(true); return json(200, { oracleAgeSeconds: o.age, oracleUsd: scaledToUsd(o.price), lastPost: this.lastPost.at ? new Date(this.lastPost.at).toISOString() : null, lastPostConfirmed: !!this.lastPost.confirmed, tickMs: this.tickMs, heartbeatMs: this.heartbeatMs, postsSinceStart: this.stats.posts, failsSinceStart: this.stats.fails, since: new Date(this.stats.since).toISOString(), lowSol: this.lowSol, dryrun: this.dryrun, priceAuthority: this.priceKey.address, faucet: this.faucetKey.address, desk: this.deskKey.address }); }
+        if (url.pathname === '/test/track-token') return json(200, await this.trackStatus());
+        return json(404, { error: 'not found' });
+      }
+      if (req.method === 'POST') {
+        if (this.limited(ip, 'post', 40, 60000)) return json(429, { error: 'slow down a little (rate limit)' });
+        let j = {}; try { const t = await req.text(); if (t.length > 20000) throw err('body too large', 413); j = t ? JSON.parse(t) : {}; } catch (e) { throw e.status ? e : err('bad json', 400); }
+        if (url.pathname === '/price/refresh') { const r = await this.postPrice(false); return json(200, { ok: true, sig: r.sig, usd: scaledToUsd(BigInt(r.price)), postedAt: new Date(r.at).toISOString() }); }
+        if (url.pathname === '/test/price') {
+          const usd = Number(j.usd);
+          if (!(usd >= MIN_USD && usd <= MAX_USD)) return json(400, { error: `devnet test price must be between $${MIN_USD} and $${MAX_USD}` });
+          await this.setTarget(usdToScaled(usd)); if (this.track) { this.track.mode = 'manual'; this.track.targetUsd = usd; await this.saveTrack(true); }
+          const r = await this.postPrice(true);
+          return json(200, { ok: true, usd: scaledToUsd(BigInt(r.price)), sig: r.sig, mode: this.track ? 'manual' : 'off' });
+        }
+        if (url.pathname === '/faucet') return json(200, await this.faucet(j));
+        if (url.pathname === '/desk/swap') return json(200, await this.swap(j));
+        if (url.pathname === '/test/track-token') return json(200, await this.applyTrackPost(j));
+      }
+      return json(404, { error: 'not found' });
+    } catch (e) {
+      return json(e.status || 500, { error: String(e.message || e).slice(0, 300), ...(e.code ? { code: e.code } : {}), ...(e.tracked ? { tracked: e.tracked, openPositions: e.openPositions } : {}) });
+    }
+  }
+}

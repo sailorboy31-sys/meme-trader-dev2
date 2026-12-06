@@ -1,0 +1,2755 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Meme Trader (DEVNET test)</title>
+<link rel="manifest" href="manifest.json">
+<script src="vendor/lightweight-charts-4.2.0.standalone.js"></script>
+<script>window.LightweightCharts || document.write('<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"><\/script>')</script>
+<script src="vendor/solana-web3-1.98.4.iife.min.js"></script>
+<script>window.solanaWeb3 || document.write('<script src="https://unpkg.com/@solana/web3.js@1.98.4/lib/index.iife.min.js"><\/script>')</script>
+<script src="pool-client.js"></script>
+<!-- Network config. Pool addresses for localnet/devnet are merged from pool-config.json (written by
+     scripts/setup-localnet.cjs). The mainnet entry can NOT be enabled from JSON: pool features there are
+     hard-disabled in code (PoolClient.MAINNET_POOL_ENABLED = false). -->
+<script id="networkConfig" type="application/json">
+{
+  "localnet": { "label": "Localnet", "rpc": "http://127.0.0.1:18899", "poolEnabled": true,  "swap": "test-desk", "explorer": "https://explorer.solana.com/tx/{sig}?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A18899" },
+  "devnet":   { "label": "Devnet",   "rpc": "https://api.devnet.solana.com", "poolEnabled": true, "swap": "test-desk", "explorer": "https://explorer.solana.com/tx/{sig}?cluster=devnet" },
+  "mainnet":  { "label": "Mainnet (market data only)", "rpc": "https://api.mainnet-beta.solana.com", "poolEnabled": false, "swap": "jupiter", "explorer": "https://solscan.io/tx/{sig}" }
+}
+</script>
+<style>
+  :root {
+    --bg: #07090d; --surface: #0f1219; --card: #161b26; --border: #252b3b;
+    --text: #f0f4f8; --muted: #8b95a8; --green: #10b981; --red: #f43f5e;
+    --blue: #3b82f6; --blue-hover: #2563eb; --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.45; min-height: 100vh; }
+  header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1rem; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 50; }
+  .logo { display: flex; align-items: center; gap: 0.5rem; }
+  .logo h1 { font-size: 1.1rem; font-weight: 650; }
+  .logo span { background: linear-gradient(135deg, #6366f1, #3b82f6); color: white; font-size: 0.6rem; padding: 0.12rem 0.4rem; border-radius: 999px; font-weight: 600; }
+  .logo span.live { background: linear-gradient(135deg, #ef4444, #f97316); }
+  .header-right { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+  .mode-toggle { display: flex; background: var(--card); border-radius: 8px; padding: 2px; border: 1px solid var(--border); }
+  .mode-toggle button { padding: 0.3rem 0.6rem; font-size: 0.7rem; border-radius: 6px; background: transparent; color: var(--muted); border: none; }
+  .mode-toggle button.active { background: var(--blue); color: white; }
+  .mode-toggle button.live-active { background: var(--red); color: white; }
+  .phantom-banner { background: #1e1b4b; color: #c7d2fe; padding: 0.6rem 1rem; font-size: 0.75rem; text-align: center; border-bottom: 1px solid #312e81; }
+  .layout { padding: 0.75rem; display: flex; flex-direction: column; gap: 0.75rem; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .panel-header { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.82rem; display: flex; justify-content: space-between; align-items: center; }
+  .search-box { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--border); display: flex; gap: 0.35rem; }
+  input, button, select { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 0.55rem 0.65rem; border-radius: 8px; font-size: 16px; font-family: inherit; }
+  input:focus { outline: none; border-color: var(--blue); }
+  input { flex: 1; min-width: 0; }
+  button { background: var(--blue); color: white; font-weight: 600; cursor: pointer; border: none; }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+  button.buy { background: var(--green); }
+  button.sell { background: var(--red); }
+  button.active-tf { background: var(--blue); color: white; }
+  #results, #watchlist, #scannerList { max-height: 220px; overflow-y: auto; }
+  .token-item { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .token-meta strong { display: block; font-size: 0.85rem; }
+  .token-meta .muted { font-size: 0.68rem; color: var(--muted); }
+  .pos { color: var(--green); } .neg { color: var(--red); }
+  .chart-toolbar { display: flex; gap: 0.25rem; padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center; }
+  .chart-toolbar button { padding: 0.25rem 0.5rem; font-size: 0.68rem; }
+  .chart-container { height: 280px; }
+  .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.4rem; padding: 0.45rem 0.75rem 0.7rem; }
+  .stat { background: var(--card); border-radius: 8px; padding: 0.45rem 0.6rem; }
+  .stat label { font-size: 0.6rem; color: var(--muted); text-transform: uppercase; }
+  .stat .value { font-size: 0.85rem; font-weight: 650; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.75rem; }
+  th, td { text-align: left; padding: 0.45rem 0.35rem; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 0.65rem; text-transform: uppercase; }
+  .tabs { display: flex; gap: 0.15rem; padding: 0 0.75rem; border-bottom: 1px solid var(--border); }
+  .tab { padding: 0.55rem 0.7rem; background: none; border: none; color: var(--muted); cursor: pointer; font-weight: 500; border-bottom: 2px solid transparent; font-size: 0.78rem; }
+  .tab.active { color: var(--text); border-bottom-color: var(--blue); }
+  .empty { padding: 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; }
+  .order-form { padding: 0.75rem 0.9rem; }
+  .order-form .row { margin-bottom: 0.55rem; }
+  .order-form label { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 0.15rem; }
+  .order-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; margin-top: 0.6rem; }
+  .order-type-tabs { display: flex; gap: 0.2rem; margin-bottom: 0.55rem; }
+  .order-type-tabs button { flex: 1; padding: 0.35rem; font-size: 0.72rem; }
+  .pending-list { max-height: 120px; overflow-y: auto; font-size: 0.72rem; }
+  .pending-item { padding: 0.4rem 0.9rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .scanner-tabs { display: flex; gap: 0.15rem; padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); }
+  .scanner-tabs button { flex: 1; padding: 0.28rem; font-size: 0.65rem; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: flex; align-items: flex-end; justify-content: center; z-index: 200; }
+  .modal-content { background: var(--surface); border: 1px solid var(--border); border-radius: 16px 16px 0 0; padding: 1.2rem; width: 100%; max-height: 90vh; overflow-y: auto; }
+  .modal-content h3 { margin-bottom: 0.6rem; font-size: 1rem; }
+  .size-presets { display: flex; gap: 0.3rem; margin: 0.4rem 0; }
+  .size-presets button { flex: 1; padding: 0.3rem; font-size: 0.7rem; }
+  .star { cursor: pointer; font-size: 0.85rem; opacity: 0.6; }
+  .star.on { opacity: 1; color: #fbbf24; }
+  .wallet-info { font-size: 0.72rem; background: var(--card); padding: 0.35rem 0.5rem; border-radius: 6px; }
+  .agreement-text { font-size: 0.78rem; color: var(--muted); line-height: 1.4; margin: 0.6rem 0; max-height: 180px; overflow-y: auto; }
+  .agreement-text strong { color: var(--text); }
+  .check-row { display: flex; align-items: flex-start; gap: 0.45rem; margin: 0.6rem 0; font-size: 0.78rem; }
+  .check-row input { flex: none; margin-top: 0.15rem; }
+  .disclaimer { font-size: 0.62rem; color: var(--muted); padding: 0.4rem 1rem 0.8rem; text-align: center; }
+  .net-select { padding: 0.25rem 0.4rem; font-size: 0.68rem; }
+  .test-badge { background: #78350f; color: #fde68a; font-size: 0.6rem; padding: 0.1rem 0.4rem; border-radius: 999px; font-weight: 600; }
+  .pool-msg { font-size: 0.74rem; padding: 0.45rem 0.6rem; border-radius: 8px; margin-top: 0.5rem; white-space: pre-wrap; word-break: break-word; }
+  .pool-msg.err { background: #3f1220; color: #fecdd3; } .pool-msg.ok { background: #052e22; color: #a7f3d0; } .pool-msg.info { background: var(--card); color: var(--muted); }
+  .kv { display: flex; justify-content: space-between; font-size: 0.74rem; padding: 0.15rem 0; } .kv span:first-child { color: var(--muted); }
+  .hidden { display: none !important; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #chartMc { font-size: 0.8rem; font-weight: 650; color: var(--muted); }
+  #chartHeadPrices { display: flex; gap: 0.7rem; align-items: baseline; flex-wrap: wrap; }
+  #chartMarksLegend { padding: 0.35rem 0.75rem 0.5rem; font-size: 0.68rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 0.45rem 0.8rem; }
+  #chartMarksLegend .mark-entry { color: #f43f5e; }
+  #chartMarksLegend .mark-exit { color: #10b981; }
+  #chartMarksLegend .mark-avg { color: #f43f5e; }
+  .chart-toolbar label.mc-toggle { font-size: 0.68rem; color: var(--muted); display: flex; align-items: center; gap: 0.25rem; }
+  .chart-toolbar label.mc-toggle input { min-width: 0; width: auto; }
+  .chart-toolbar .tf-group { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+  .chart-live { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.68rem; font-weight: 650; color: var(--green); margin-left: 0.35rem; }
+  .chart-live .live-dot { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 0 rgba(16,185,129,0.6); animation: livepulse 1.6s infinite; }
+  .chart-live.stale, .chart-live.err { color: var(--amber); }
+  .chart-live.stale .live-dot, .chart-live.err .live-dot { background: var(--amber); animation: none; }
+  .chart-live.err { color: var(--red); }
+  .chart-live.err .live-dot { background: var(--red); }
+  @keyframes livepulse { 0% { box-shadow: 0 0 0 0 rgba(16,185,129,0.55); } 70% { box-shadow: 0 0 0 6px rgba(16,185,129,0); } 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
+  .chart-container { height: 320px; }
+  .pool-order-note { font-size: 0.65rem; color: var(--muted); margin-top: 0.35rem; line-height: 1.35; }
+  #chartEngineNote { font-size: 0.6rem; color: var(--muted); padding: 0.15rem 0.75rem 0.35rem; }
+</style>
+</head>
+<body>
+<div class="phantom-banner" style="background:#3b0764;color:#f5d0fe;border-bottom-color:#6b21a8;"><strong>DEVNET TEST — test tokens only, no real money.</strong> In Phantom: Settings → Developer Settings → <strong>Testnet Mode</strong> ON, then pick <strong>Solana Devnet</strong>. Nothing on this page touches mainnet.</div>
+<header>
+  <div class="logo"><h1>Meme Trader</h1><span id="modeBadge">PAPER</span><span class="test-badge" style="margin-left:0.4rem;background:#6b21a8;color:#f5d0fe;">DEVNET · TEST TOKENS</span></div>
+  <div class="header-right">
+    <select id="netSelect" class="net-select" onchange="setNetwork(this.value)" title="Network">
+      <option value="devnet">Devnet (test tokens)</option>
+    </select>
+    <div class="mode-toggle">
+      <button id="paperBtn" class="active" onclick="setMode('paper')">Paper</button>
+      <button id="liveBtn" onclick="requestLiveMode()">Live</button>
+    </div>
+    <button id="walletBtn" class="secondary" onclick="connectWallet()" style="padding:0.3rem 0.55rem;font-size:0.68rem;">Phantom</button>
+  </div>
+</header>
+
+<div class="layout">
+  <div class="panel">
+    <div class="panel-header">Search</div>
+    <div class="search-box">
+      <input id="searchInput" placeholder="Name, ticker, or mint…">
+      <button onclick="searchTokens()">Go</button>
+    </div>
+    <div id="results"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">
+      <span id="chartTitle">Select a token</span>
+      <span id="chartHeadPrices">
+        <span id="chartPrice" style="font-size:0.95rem;font-weight:650;"></span>
+        <span id="chartMc" title="Market cap = price × circulating supply"></span>
+        <span id="chartLive" class="chart-live" title="Live oracle poll (every 2s)"><span class="live-dot"></span><span id="chartLiveText">Connecting…</span></span>
+      </span>
+    </div>
+    <div class="chart-toolbar">
+      <button class="secondary" data-tf="5s" onclick="setTimeframe('5s')">5s</button>
+      <button class="secondary active-tf" data-tf="15s" onclick="setTimeframe('15s')">15s</button>
+      <button class="secondary" data-tf="1m" onclick="setTimeframe('1m')">1m</button>
+      <button class="secondary" data-tf="5m" onclick="setTimeframe('5m')">5m</button>
+      <button class="secondary" data-tf="15m" onclick="setTimeframe('15m')">15m</button>
+      <button class="secondary" data-tf="1h" onclick="setTimeframe('1h')">1h</button>
+      <button class="secondary active-tf" id="showPoolChartBtn" onclick="selectPoolChart(true)">Test Pool MEME</button>
+      <button class="secondary hidden" id="resumeLiveFeedBtn" onclick="resumeLiveFeed()">Resume live feed</button>
+      <label class="mc-toggle"><input type="checkbox" id="ema9Toggle" checked onchange="setPoolIndicators()"> EMA 9</label>
+      <label class="mc-toggle"><input type="checkbox" id="ema21Toggle" checked onchange="setPoolIndicators()"> EMA 21</label>
+      <label class="mc-toggle"><input type="checkbox" id="rsiToggle" checked onchange="setPoolIndicators()"> RSI</label>
+      <label class="mc-toggle"><input type="checkbox" id="mcAxisToggle" onchange="setPoolMcAxis(this.checked)"> MC scale</label>
+    </div>
+    <div class="chart-container" id="chartContainer"></div>
+    <div id="chartEngineNote">Live TradingView chart · test MEME pool oracle, refreshed every 2s. Click a token in Search or Gainers to sync the pool to that token’s live price (when you have no open short) and trade it on its chart.</div>
+    <div id="chartSyncBanner" class="wallet-info hidden" style="margin:0 0.75rem 0.35rem;"></div>
+    <div id="devTrackBanner" class="wallet-info" style="margin:0 0.75rem 0.35rem;border-left:3px solid #a855f7;">Loading price feed status…</div>
+    <div id="chartTrackWarn" class="pool-msg info hidden" style="margin:0 0.75rem 0.35rem;"></div>
+    <div id="chartMarksLegend"></div>
+    <div class="stats-grid" id="statsGrid"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">Order <span id="orderModeLabel" style="font-size:0.65rem;font-weight:400;color:var(--muted);">Paper</span></div>
+    <div class="order-form">
+      <div id="inAppWallet" style="margin-bottom:0.6rem;padding:0.55rem;background:var(--card);border-radius:8px;font-size:0.72rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem;">
+          <strong>In-App Test Wallet</strong>
+          <span id="walletAddr" style="color:var(--muted);">Not created</span>
+        </div>
+        <div id="walletBal" style="margin-bottom:0.35rem;color:var(--muted);">Balance: —</div>
+        <div style="display:flex;gap:0.25rem;flex-wrap:wrap;">
+          <button class="secondary" style="padding:0.22rem 0.45rem;font-size:0.65rem;" onclick="createInAppWallet()">Create</button>
+          <button class="secondary" style="padding:0.22rem 0.45rem;font-size:0.65rem;" onclick="showImportWallet()">Import</button>
+          <button class="secondary" style="padding:0.22rem 0.45rem;font-size:0.65rem;display:none;" id="exportKeyBtn" onclick="exportInAppKey()">Export</button>
+        </div>
+        <div style="font-size:0.6rem;color:var(--amber);margin-top:0.3rem;">Test networks only. Key is stored unencrypted in this browser. Never import a wallet that holds real funds.</div>
+      </div>
+      <div id="walletStatus" class="wallet-info" style="margin-bottom:0.5rem;display:none;"></div>
+      <div class="order-type-tabs">
+        <button id="mktBtn" class="secondary active-tf" onclick="setOrderType('market')">Market</button>
+        <button id="lmtBtn" class="secondary" onclick="setOrderType('limit')">Limit</button>
+      </div>
+      <div class="row"><label>Size (USD)</label><input type="number" id="orderSize" value="25" min="1" step="5"></div>
+      <div class="row" id="limitRow" style="display:none;"><label>Limit Price</label><input type="number" id="limitPrice" step="any"></div>
+      <div class="row" id="slippageRow" style="display:none;"><label>Slippage (%)</label><input type="number" id="slippage" value="1" min="0.1" max="50" step="0.1"></div>
+      <div class="order-buttons">
+        <button class="buy" onclick="placeOrder('buy')">Buy / Long</button>
+        <button class="sell" onclick="placeOrder('sell')">Sell / Short</button>
+      </div>
+    </div>
+    <div class="panel-header" style="border-top:1px solid var(--border);">Pending</div>
+    <div class="pending-list" id="pendingList"></div>
+  </div>
+
+  <div class="panel" id="poolPanel">
+    <div class="panel-header">Pool Short <span id="poolNetBadge" class="test-badge">LOCALNET · TEST</span></div>
+    <div class="order-form">
+      <div id="poolTradeNote" class="wallet-info" style="margin-bottom:0.5rem;">Click a token in Search or Gainers to trade it at its live price. With no token selected, shorts fill at the test MEME oracle.</div>
+      <div id="poolNetStatus" class="wallet-info" style="margin-bottom:0.5rem;">Loading pool…</div>
+      <div id="hostedNote" class="pool-msg info hidden" style="margin-bottom:0.5rem;"><strong>DEVNET TEST (test tokens).</strong> A short here = deposit test USDC as collateral, borrow test MEME from the pool, and sell it to the test desk for USDC. Close Short buys the MEME back from the desk, repays the loan and withdraws your collateral. If the test MEME price falls you end with more USDC than you started with; if it rises, less. There is no real market on devnet: the desk is a scripted counterparty at the pool price ±0.30%. <strong>Pick a coin from Gainers (or Search) and the test MEME follows that coin’s live % moves</strong> (starting from the current pool price, so nothing jumps); the choice is locked while a short is open. Set / Drop / Pump below pause tracking. Each step is a Phantom approval.</div>
+      <div id="poolMarket" style="margin-bottom:0.5rem;"></div>
+      <div id="testPriceCtl" class="hidden" style="margin-bottom:0.5rem;">
+        <div class="row"><label>Manual test MEME price in USD ($0.0005–$0.05). Set / Drop / Pump post it right away and PAUSE live tracking (tap Resume live feed to follow the coin again)</label>
+          <div style="display:flex;gap:0.3rem;flex-wrap:wrap;">
+            <input type="number" id="testPriceUsd" value="0.01" min="0" step="any" style="flex:1;min-width:5rem;">
+            <button class="secondary" id="testPriceSetBtn" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="poolSetTestPrice()">Set</button>
+            <button class="secondary" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="poolSetTestPriceRel(0.7)">Drop 30%</button>
+            <button class="secondary" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="poolSetTestPriceRel(1.5)">Pump 50%</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:0.3rem;flex-wrap:wrap;margin-bottom:0.5rem;">
+        <select id="poolSigner" class="net-select" onchange="poolRefresh(true)"><option value="phantom">Sign with: Phantom</option><option value="inapp">Sign with: in-app test wallet</option></select>
+        <button class="secondary" id="poolConnectBtn" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="connectPhantomDevnet()">Connect Phantom</button>
+        <button class="secondary" id="faucetBtn" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="poolFaucet()">Get 1,000 test USDC</button>
+        <button class="secondary" id="poolRefreshBtn" style="padding:0.25rem 0.5rem;font-size:0.68rem;" onclick="poolRefresh(true)">Refresh</button>
+      </div>
+      <div id="poolWallet" class="wallet-info" style="margin-bottom:0.5rem;"></div>
+      <div class="row"><label>Collateral to deposit (<span class="collSym">USDC</span>)</label><input type="number" id="shortCollateral" value="100" min="0" step="10" oninput="poolPreview()"></div>
+      <div class="row"><label>Borrow up to (% LTV of collateral, pool max <span id="poolMaxLtv">65</span>%)</label><input type="number" id="shortLtv" value="50" min="1" max="65" step="1" oninput="poolPreview()"></div>
+      <div id="shortPreview" class="wallet-info" style="margin-bottom:0.4rem;"></div>
+      <div class="order-type-tabs" id="openOrderTabs">
+        <button type="button" id="openMktBtn" class="secondary active-tf" onclick="setPoolOpenType('market')">Market</button>
+        <button type="button" id="openLmtBtn" class="secondary" onclick="setPoolOpenType('limit')">Limit</button>
+      </div>
+      <div id="openLimitRow" class="hidden">
+        <div class="order-type-tabs" style="margin-bottom:0.35rem;">
+          <button type="button" id="openTrigPriceBtn" class="secondary active-tf" onclick="setPoolOpenTrigger('price')">Trigger price</button>
+          <button type="button" id="openTrigMcBtn" class="secondary" onclick="setPoolOpenTrigger('mc')">Trigger MC</button>
+        </div>
+        <div class="row"><label id="openTriggerLabel">Limit short trigger (USD per token) — opens when price ≥ trigger</label>
+          <input type="number" id="openTrigger" step="any" min="0">
+        </div>
+      </div>
+      <div class="order-buttons">
+        <button class="sell" id="openShortBtn" onclick="poolOpenShort()">Open Short</button>
+        <button class="buy" id="closeShortBtn" onclick="poolCloseShort()">Close Short</button>
+      </div>
+      <div class="order-type-tabs" id="closeOrderTabs" style="margin-top:0.55rem;">
+        <button type="button" id="closeMktBtn" class="secondary active-tf" onclick="setPoolCloseType('market')">Market</button>
+        <button type="button" id="closeLmtBtn" class="secondary" onclick="setPoolCloseType('limit')">Limit cover</button>
+        <button type="button" id="closeStopBtn" class="secondary" onclick="setPoolCloseType('stop')">Stop cover</button>
+      </div>
+      <div id="closeLimitRow" class="hidden">
+        <div class="order-type-tabs" style="margin-bottom:0.35rem;">
+          <button type="button" id="closeTrigPriceBtn" class="secondary active-tf" onclick="setPoolCloseTrigger('price')">Trigger price</button>
+          <button type="button" id="closeTrigMcBtn" class="secondary" onclick="setPoolCloseTrigger('mc')">Trigger MC</button>
+        </div>
+        <div class="row"><label id="closeTriggerLabel">Limit cover trigger — covers when price ≤ trigger</label>
+          <input type="number" id="closeTrigger" step="any" min="0">
+        </div>
+      </div>
+      <div class="row" style="margin-top:0.5rem;"><label>Close % (100 = buy back all, repay, withdraw collateral)</label><input type="number" id="closePctPool" value="100" min="1" max="100" step="5"></div>
+      <div id="poolPosition" style="margin-top:0.4rem;"></div>
+      <div class="panel-header" style="border-top:1px solid var(--border);margin:0.5rem -0.9rem 0;padding:0.45rem 0.9rem;">Pending pool orders</div>
+      <div class="pending-list" id="poolPendingList"></div>
+      <div class="pool-order-note" id="poolOrderNote">Limit and stop orders only fill while this page is open. Your key stays in this browser — nothing is sent to a server to watch or place the order.</div>
+      <div id="poolMsg" class="pool-msg info hidden"></div>
+      <div style="font-size:0.6rem;color:var(--muted);margin-top:0.5rem;" id="swapVenueNote"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">Watchlist <span style="font-size:0.65rem;color:var(--muted);font-weight:400;" id="wlCount"></span></div>
+    <div id="watchlist"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">Scanners</div>
+    <div class="scanner-tabs">
+      <button class="secondary active-tf" data-scan="gainers" onclick="loadScanner('gainers')">Gainers</button>
+      <button class="secondary" data-scan="losers" onclick="loadScanner('losers')">Losers</button>
+      <button class="secondary" data-scan="volume" onclick="loadScanner('volume')">Volume</button>
+    </div>
+    <div id="scannerList"></div>
+  </div>
+
+  <div class="panel">
+    <div class="tabs">
+      <button class="tab active" onclick="showTab('positions')">Open</button>
+      <button class="tab" onclick="showTab('history')">History</button>
+    </div>
+    <div id="positions" style="padding:0.2rem 0;"></div>
+    <div id="history" class="hidden" style="padding:0.2rem 0;"></div>
+  </div>
+</div>
+<div class="disclaimer">Paper trading is simulated. This test build never trades on mainnet: pool shorts run on Localnet/Devnet with test tokens only. Not financial advice.</div>
+
+<script>
+const STORAGE_KEY = 'memeTraderPool_v1';
+const API_SEARCH = 'https://api.dexscreener.com/latest/dex/search?q=';
+const API_TOKENS = 'https://api.dexscreener.com/tokens/v1/solana/';
+const GECKO = 'https://api.geckoterminal.com/api/v2/networks/solana';
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
+const JUP_QUOTE = 'https://quote-api.jup.ag/v6/quote';
+const JUP_SWAP = 'https://quote-api.jup.ag/v6/swap';
+
+let state = { positions: [], history: [], pending: [], watchlist: [], mode: 'paper', liveAccepted: false };
+let selectedMint = null;
+let selectedPair = null;
+let currentTimeframe = '1m';
+let orderType = 'market';
+let chart, candleSeries, smaSeries, ema9Series, ema21Series, bbUpper, bbLower, rsiSeries;
+let searchResults = [];
+let candleCache = {};
+let scannerCache = {};
+let wallet = null;
+let connection = null;
+let inAppKeypair = null;
+
+const memoryStore = {};
+const safeStorage = {
+  getItem(key) { key = 'v2:' + key; try { return localStorage.getItem(key); } catch { return memoryStore[key] || null; } },
+  setItem(key, value) { key = 'v2:' + key; try { localStorage.setItem(key, value); } catch { memoryStore[key] = value; } }
+};
+
+function loadState() {
+  try { const raw = safeStorage.getItem(STORAGE_KEY); if (raw) state = JSON.parse(raw); } catch (e) {}
+  if (!state.pending) state.pending = [];
+  if (!state.watchlist) state.watchlist = [];
+  if (!state.mode) state.mode = 'paper';
+  if (state.liveAccepted === undefined) state.liveAccepted = false;
+}
+function saveState() { try { safeStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
+loadState();
+
+function escapeHtml(s) { return String(s || '').replace(/[&<>"'`]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c])); }
+function formatNum(n) { n = Number(n)||0; if (n>=1e9) return (n/1e9).toFixed(2)+'B'; if (n>=1e6) return (n/1e6).toFixed(2)+'M'; if (n>=1e3) return (n/1e3).toFixed(1)+'K'; return n.toFixed(0); }
+function formatPrice(p) { if (!p && p!==0) return '—'; if (p<0.000001) return '$'+p.toExponential(2); if (p<0.01) return '$'+p.toFixed(8); if (p<1) return '$'+p.toFixed(6); return '$'+p.toFixed(4); }
+
+function updateModeUI() {
+  const isLive = state.mode === 'live';
+  document.getElementById('modeBadge').textContent = isLive ? 'LIVE' : 'PAPER';
+  document.getElementById('modeBadge').className = isLive ? 'live' : '';
+  document.getElementById('paperBtn').classList.toggle('active', !isLive);
+  document.getElementById('liveBtn').classList.toggle('live-active', isLive);
+  document.getElementById('liveBtn').classList.toggle('active', isLive);
+  document.getElementById('orderModeLabel').textContent = isLive ? 'LIVE' : 'Paper';
+  document.getElementById('slippageRow').style.display = isLive ? 'block' : 'none';
+  document.getElementById('walletBtn').style.display = isLive ? 'inline-block' : 'none';
+  if (isLive && wallet) updateWalletStatus();
+  else document.getElementById('walletStatus').style.display = 'none';
+}
+
+function requestLiveMode() {
+  if (state.mode === 'live') return;
+  if (state.liveAccepted) { setMode('live'); return; }
+  showAgreementModal();
+}
+
+function showAgreementModal() {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="modal-content">
+      <h3>Live Trading Agreement</h3>
+      <div class="agreement-text">
+        <strong>By enabling Live Trading you acknowledge and agree that:</strong><br><br>
+        • THIS COPY RUNS ON SOLANA DEVNET: worthless test tokens only, nothing here is real money.<br>
+        • You are solely responsible for all trading decisions, order sizes, slippage settings, and outcomes.<br>
+        • This application is provided as-is with no warranty. The developers are not liable for any losses, failed transactions, or damages.<br>
+        • You understand Solana network fees, priority fees, and price impact can affect fills.<br>
+        • You have verified the token, liquidity, and contract address yourself.<br>
+        • You will only trade with funds you can afford to lose.<br><br>
+        Checking the box below and clicking Accept means you accept full responsibility for your actions and trading choices.
+      </div>
+      <div class="check-row">
+        <input type="checkbox" id="agreeCheck">
+        <label for="agreeCheck">I understand and accept that I am solely responsible for my actions and trading choices. I accept all risks of live trading.</label>
+      </div>
+      <div style="display:flex;gap:0.4rem;margin-top:0.5rem;">
+        <button id="acceptLive" style="flex:1;" disabled>Accept & Enable Live</button>
+        <button class="secondary" id="rejectLive" style="flex:1;">Reject — Stay Paper</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  const check = modal.querySelector('#agreeCheck');
+  const acceptBtn = modal.querySelector('#acceptLive');
+  check.onchange = () => { acceptBtn.disabled = !check.checked; };
+  acceptBtn.onclick = () => { if (!check.checked) return; state.liveAccepted = true; saveState(); setMode('live'); modal.remove(); };
+  modal.querySelector('#rejectLive').onclick = () => modal.remove();
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  saveState();
+  updateModeUI();
+  if (mode === 'live' && !wallet && !inAppKeypair) connectWallet();
+}
+
+async function connectWallet() {
+  const provider = window.phantom?.solana || window.solana;
+  if (!provider?.isPhantom) {
+    alert('Phantom not detected.\n\nOn mobile: open this page inside the Phantom app’s Explore browser, then tap Connect.');
+    return;
+  }
+  try {
+    const resp = await provider.connect();
+    wallet = resp.publicKey;
+    connection = getConnection();
+    updateWalletStatus();
+    document.getElementById('walletBtn').textContent = 'Connected';
+  } catch (e) {
+    console.error(e);
+    alert('Wallet connection failed: ' + (e.message || e));
+  }
+}
+
+async function updateWalletStatus() {
+  if (!wallet || !connection) return;
+  const el = document.getElementById('walletStatus');
+  el.style.display = 'block';
+  try {
+    const bal = await connection.getBalance(wallet);
+    el.textContent = wallet.toString().slice(0,4) + '…' + wallet.toString().slice(-4) + ' · ' + (bal / 1e9).toFixed(3) + ' SOL (' + NETWORKS[network].label + ')';
+  } catch {
+    el.textContent = wallet.toString().slice(0,4) + '…' + wallet.toString().slice(-4);
+  }
+}
+
+const walletKey = () => 'mtp_testWallet_' + network;
+function inAppAllowed() { if (network === 'mainnet') { alert('The in-app wallet is disabled on mainnet in this test build. Use Phantom for read-only balance.'); return false; } return true; }
+function createInAppWallet() {
+  if (!inAppAllowed()) return;
+  if (inAppKeypair && !confirm('Replace the existing in-app test wallet? Its key will be overwritten.')) return;
+  inAppKeypair = solanaWeb3.Keypair.generate();
+  safeStorage.setItem(walletKey(), PoolClient.b58encode(inAppKeypair.secretKey));
+  updateInAppWalletUI(); poolRefresh(true);
+  poolNotify('info', 'Test wallet created for ' + NETWORKS[network].label + ': ' + inAppKeypair.publicKey.toString() + '\nIts key stays in this browser only (unencrypted). Use "Get test SOL + USDC" to fund it.');
+}
+function showImportWallet() {
+  if (!inAppAllowed()) return;
+  const key = prompt('Import a TEST key for ' + NETWORKS[network].label + ' (base58 or JSON array).\nNever paste a key that holds real funds — it is stored unencrypted in this browser.');
+  if (!key) return;
+  try {
+    let secretKey = key.trim().startsWith('[') ? Uint8Array.from(JSON.parse(key)) : PoolClient.b58decode(key.trim());
+    inAppKeypair = solanaWeb3.Keypair.fromSecretKey(secretKey);
+    safeStorage.setItem(walletKey(), PoolClient.b58encode(inAppKeypair.secretKey));
+    updateInAppWalletUI(); poolRefresh(true);
+    poolNotify('ok', 'Imported test wallet ' + inAppKeypair.publicKey.toString());
+  } catch (e) { alert('Invalid key'); }
+}
+function exportInAppKey() {
+  if (!inAppKeypair) return;
+  const ok = prompt('Exporting shows your test wallet\'s secret key on screen. Anyone who sees it controls the wallet.\nType EXPORT to continue.');
+  if (ok !== 'EXPORT') return;
+  prompt('Test wallet secret key (' + NETWORKS[network].label + '):', PoolClient.b58encode(inAppKeypair.secretKey));
+}
+function loadInAppWallet() {
+  inAppKeypair = null;
+  const secret = network === 'mainnet' ? null : safeStorage.getItem(walletKey());
+  if (!secret) { updateInAppWalletUI(); return; }
+  try { inAppKeypair = solanaWeb3.Keypair.fromSecretKey(PoolClient.b58decode(secret)); updateInAppWalletUI(); } catch {}
+}
+async function updateInAppWalletUI() {
+  const addrEl = document.getElementById('walletAddr');
+  const balEl = document.getElementById('walletBal');
+  const exportBtn = document.getElementById('exportKeyBtn');
+  if (!inAppKeypair) { addrEl.textContent = 'Not created'; balEl.textContent = 'Balance: —'; exportBtn.style.display = 'none'; return; }
+  const addr = inAppKeypair.publicKey.toString();
+  addrEl.textContent = addr.slice(0,4) + '…' + addr.slice(-4);
+  exportBtn.style.display = 'inline-block';
+  connection = getConnection();
+  try { const bal = await connection.getBalance(inAppKeypair.publicKey); balEl.textContent = 'Balance: ' + (bal / 1e9).toFixed(4) + ' SOL'; } catch { balEl.textContent = 'Balance: error'; }
+}
+
+function initChart() {
+  const container = document.getElementById('chartContainer');
+  chart = LightweightCharts.createChart(container, {
+    layout: { background: { type: 'solid', color: '#0f1219' }, textColor: '#8b95a8' },
+    grid: { vertLines: { color: '#1e2433' }, horzLines: { color: '#1e2433' } },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    rightPriceScale: { borderColor: '#252b3b' },
+    timeScale: { borderColor: '#252b3b', timeVisible: true },
+  });
+  candleSeries = chart.addCandlestickSeries({ upColor:'#10b981', downColor:'#f43f5e', borderVisible:false, wickUpColor:'#10b981', wickDownColor:'#f43f5e' });
+  smaSeries = chart.addLineSeries({ color:'#f59e0b', lineWidth:1, priceLineVisible:false, lastValueVisible:false });
+  ema9Series = chart.addLineSeries({ color:'#3b82f6', lineWidth:1, priceLineVisible:false, lastValueVisible:false });
+  ema21Series = chart.addLineSeries({ color:'#a855f7', lineWidth:1, priceLineVisible:false, lastValueVisible:false });
+  bbUpper = chart.addLineSeries({ color:'#6b7280', lineWidth:1, priceLineVisible:false, lastValueVisible:false, lineStyle:2 });
+  bbLower = chart.addLineSeries({ color:'#6b7280', lineWidth:1, priceLineVisible:false, lastValueVisible:false, lineStyle:2 });
+  window.addEventListener('resize', () => chart.applyOptions({ width: container.clientWidth }));
+}
+initChart();
+
+async function searchTokens() {
+  const q = document.getElementById('searchInput').value.trim();
+  if (!q) return;
+  document.getElementById('results').innerHTML = '<div class="empty">Searching…</div>';
+  try {
+    const r = await fetch(API_SEARCH + encodeURIComponent(q));
+    const data = await r.json();
+    const pairs = (data.pairs || []).filter(p => p.chainId === 'solana' && p.priceUsd);
+    const byToken = {};
+    pairs.forEach(p => { const a = p.baseToken.address; if (!byToken[a] || (p.liquidity?.usd||0) > (byToken[a].liquidity?.usd||0)) byToken[a] = p; });
+    searchResults = Object.values(byToken).slice(0, 12);
+    renderResults();
+  } catch { document.getElementById('results').innerHTML = '<div class="empty">Search failed</div>'; }
+}
+
+function renderResults() {
+  document.getElementById('results').innerHTML = searchResults.map((p, i) => {
+    const chg = p.priceChange?.h24 || 0;
+    const on = state.watchlist.some(w => w.mint === p.baseToken.address);
+    return `<div class="token-item" onclick="selectFromSearch(${i})">
+      <div class="token-meta"><strong>${escapeHtml(p.baseToken.symbol||p.baseToken.name)}</strong><div class="muted">${p.dexId}</div></div>
+      <div style="display:flex;align-items:center;gap:0.4rem;">
+        <div style="text-align:right;"><div style="font-weight:600;">${formatPrice(Number(p.priceUsd))}</div><div class="${chg>=0?'pos':'neg'}">${chg>=0?'+':''}${chg.toFixed(1)}%</div></div>
+        <span class="star ${on?'on':''}" onclick="event.stopPropagation();toggleWatch(${i}, 'search')">★</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectFromSearch(i) { const p = searchResults[i]; if (p) selectPair(p); }
+
+async function loadScanner(type) {
+  document.querySelectorAll('.scanner-tabs button').forEach(b => b.classList.toggle('active-tf', b.dataset.scan === type));
+  const el = document.getElementById('scannerList');
+  el.innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const boostR = await fetch('https://api.dexscreener.com/token-boosts/top/v1');
+    const boosts = await boostR.json();
+    const solBoosts = (Array.isArray(boosts) ? boosts : []).filter(b => b.chainId === 'solana').slice(0, 25);
+    const addresses = [...new Set(solBoosts.map(b => b.tokenAddress))].join(',');
+    if (!addresses) throw new Error('No tokens');
+    const tokenR = await fetch(API_TOKENS + addresses);
+    const tokenData = await tokenR.json();
+    const pairs = (Array.isArray(tokenData) ? tokenData : (tokenData.pairs || [])).filter(p => p.chainId === 'solana' && p.priceUsd);
+    const byMint = {};
+    pairs.forEach(p => { const a = p.baseToken.address; if (!byMint[a] || (p.liquidity?.usd || 0) > (byMint[a].liquidity?.usd || 0)) byMint[a] = p; });
+    let list = Object.values(byMint);
+    if (type === 'gainers') list = list.filter(p => (p.priceChange?.h24 || 0) > 0).sort((a,b) => (b.priceChange?.h24||0) - (a.priceChange?.h24||0));
+    else if (type === 'losers') list = list.filter(p => (p.priceChange?.h24 || 0) < 0).sort((a,b) => (a.priceChange?.h24||0) - (b.priceChange?.h24||0));
+    else list = list.sort((a,b) => (b.volume?.h24||0) - (a.volume?.h24||0));
+    scannerCache[type] = list.slice(0, 12);
+    el.innerHTML = scannerCache[type].map((p, i) => {
+      const chg = p.priceChange?.h24 || 0;
+      return `<div class="token-item" onclick="selectFromScanner('${type}', ${i})">
+        <div class="token-meta"><strong>${escapeHtml(p.baseToken.symbol || p.baseToken.name)}</strong><div class="muted">${formatNum(p.volume?.h24 || 0)} vol</div></div>
+        <div class="${chg>=0?'pos':'neg'}" style="font-weight:600;">${chg>=0?'+':''}${chg.toFixed(1)}%</div>
+      </div>`;
+    }).join('') || '<div class="empty">No data</div>';
+  } catch (e) { el.innerHTML = '<div class="empty">Scanner failed</div>'; }
+}
+
+function selectFromScanner(type, i) { const pair = scannerCache[type]?.[i]; if (pair) selectPair(pair); }
+
+function toggleWatch(i, source) {
+  const p = source === 'search' ? searchResults[i] : null;
+  if (!p) return;
+  const mint = p.baseToken.address;
+  const idx = state.watchlist.findIndex(w => w.mint === mint);
+  if (idx >= 0) state.watchlist.splice(idx, 1);
+  else state.watchlist.push({ mint, symbol: p.baseToken.symbol || p.baseToken.name, name: p.baseToken.name, pairAddress: p.pairAddress, dex: p.dexId });
+  saveState(); renderResults(); renderWatchlist();
+}
+
+function renderWatchlist() {
+  const el = document.getElementById('watchlist');
+  document.getElementById('wlCount').textContent = state.watchlist.length ? `(${state.watchlist.length})` : '';
+  if (!state.watchlist.length) { el.innerHTML = '<div class="empty">No tokens yet</div>'; return; }
+  el.innerHTML = state.watchlist.map((w, i) => `
+    <div class="token-item" onclick="selectFromWatch(${i})">
+      <div class="token-meta"><strong>${escapeHtml(w.symbol)}</strong><div class="muted">${w.dex || ''}</div></div>
+      <span class="star on" onclick="event.stopPropagation();removeWatch(${i})">★</span>
+    </div>`).join('');
+}
+
+async function selectFromWatch(i) {
+  const w = state.watchlist[i];
+  if (!w) return;
+  try {
+    const r = await fetch(API_SEARCH + encodeURIComponent(w.mint));
+    const data = await r.json();
+    const pair = (data.pairs || []).find(p => p.baseToken.address === w.mint && p.chainId === 'solana') || (data.pairs || [])[0];
+    if (pair) selectPair(pair);
+  } catch {}
+}
+function removeWatch(i) { state.watchlist.splice(i, 1); saveState(); renderWatchlist(); renderResults(); }
+
+function selectPair(pair) {
+  selectedMint = pair.baseToken.address;
+  selectedPair = pair;
+  updateChartPanel(pair);
+  document.getElementById('limitPrice').value = Number(pair.priceUsd).toFixed(8);
+  loadCandles();
+  renderResults();
+  renderWatchlist();
+}
+
+function updateChartPanel(pair) {
+  document.getElementById('chartTitle').textContent = (pair.baseToken.symbol || pair.baseToken.name) + ' / SOL';
+  document.getElementById('chartPrice').textContent = formatPrice(Number(pair.priceUsd));
+  document.getElementById('chartPrice').className = (pair.priceChange?.h24 || 0) >= 0 ? 'pos' : 'neg';
+  document.getElementById('statsGrid').innerHTML = `
+    <div class="stat"><label>Liq</label><div class="value">$${formatNum(pair.liquidity?.usd||0)}</div></div>
+    <div class="stat"><label>Vol 24h</label><div class="value">$${formatNum(pair.volume?.h24||0)}</div></div>
+    <div class="stat"><label>24h</label><div class="value ${(pair.priceChange?.h24||0)>=0?'pos':'neg'}">${(pair.priceChange?.h24||0)>=0?'+':''}${(pair.priceChange?.h24||0).toFixed(1)}%</div></div>
+    <div class="stat"><label>MCap</label><div class="value">$${formatNum(pair.marketCap||pair.fdv||0)}</div></div>`;
+}
+
+function setTimeframe(tf) {
+  currentTimeframe = tf;
+  document.querySelectorAll('.chart-toolbar button[data-tf]').forEach(b => b.classList.toggle('active-tf', b.dataset.tf === tf));
+  if (selectedPair) loadCandles();
+}
+function setOrderType(type) {
+  orderType = type;
+  document.getElementById('mktBtn').classList.toggle('active-tf', type==='market');
+  document.getElementById('lmtBtn').classList.toggle('active-tf', type==='limit');
+  document.getElementById('limitRow').style.display = type==='limit' ? 'block' : 'none';
+}
+
+async function loadCandles() {
+  if (!selectedPair?.pairAddress) return;
+  const key = selectedMint + '|' + currentTimeframe;
+  const pool = selectedPair.pairAddress;
+  let tf = 'minute', agg = 1;
+  if (currentTimeframe==='5m') agg=5; else if (currentTimeframe==='15m') agg=15;
+  else if (currentTimeframe==='1h') { tf='hour'; agg=1; } else if (currentTimeframe==='4h') { tf='hour'; agg=4; }
+  else if (currentTimeframe==='1d') { tf='day'; agg=1; }
+  try {
+    const r = await fetch(`${GECKO}/pools/${pool}/ohlcv/${tf}?aggregate=${agg}&limit=150&currency=usd`);
+    const data = await r.json();
+    const list = data.data?.attributes?.ohlcv_list || [];
+    const __k = devScaleK(); window.__kUsed = __k;
+    const candles = list.reverse().map(c => ({ time:c[0], open:+c[1]*__k, high:+c[2]*__k, low:+c[3]*__k, close:+c[4]*__k }));
+    candleCache[key] = candles;
+    candleSeries.setData(candles);
+    updateIndicators();
+    updateMarkers();
+    chart.timeScale().fitContent();
+  } catch { candleSeries.setData([]); }
+}
+
+function sma(d,p){const r=[];for(let i=p-1;i<d.length;i++){let s=0;for(let j=0;j<p;j++)s+=d[i-j].close;r.push({time:d[i].time,value:s/p});}return r;}
+function ema(d,p){const r=[];if(d.length<p)return r;const k=2/(p+1);let prev=d.slice(0,p).reduce((s,c)=>s+c.close,0)/p;r.push({time:d[p-1].time,value:prev});for(let i=p;i<d.length;i++){prev=d[i].close*k+prev*(1-k);r.push({time:d[i].time,value:prev});}return r;}
+function bollinger(d,p=20,m=2){const u=[],l=[];for(let i=p-1;i<d.length;i++){const s=d.slice(i-p+1,i+1).map(x=>x.close);const mean=s.reduce((a,b)=>a+b,0)/p;const sd=Math.sqrt(s.reduce((a,b)=>a+(b-mean)**2,0)/p);u.push({time:d[i].time,value:mean+m*sd});l.push({time:d[i].time,value:mean-m*sd});}return{upper:u,lower:l};}
+function rsi(d,p=14){const r=[];if(d.length<=p)return r;let g=0,l=0;for(let i=1;i<=p;i++){const c=d[i].close-d[i-1].close;if(c>=0)g+=c;else l-=c;}let ag=g/p,al=l/p;r.push({time:d[p].time,value:100-100/(1+(ag/(al||1e-10)))});for(let i=p+1;i<d.length;i++){const c=d[i].close-d[i-1].close;ag=(ag*(p-1)+Math.max(c,0))/p;al=(al*(p-1)+Math.max(-c,0))/p;r.push({time:d[i].time,value:100-100/(1+(ag/(al||1e-10)))});}return r;}
+
+function updateIndicators() {
+  const candles = candleCache[selectedMint+'|'+currentTimeframe] || [];
+  const s = document.getElementById('smaToggle')?.checked;
+  const e = document.getElementById('emaToggle')?.checked;
+  const b = document.getElementById('bbToggle')?.checked;
+  const ri = document.getElementById('rsiToggle')?.checked;
+  if (smaSeries) smaSeries.setData(s && candles.length ? sma(candles,20) : []);
+  if (ema9Series) ema9Series.setData(e && candles.length ? ema(candles,9) : []);
+  if (ema21Series) ema21Series.setData(e && candles.length ? ema(candles,21) : []);
+  if (bbUpper) { if (b && candles.length) { const bb = bollinger(candles); bbUpper.setData(bb.upper); bbLower.setData(bb.lower); } else { bbUpper.setData([]); bbLower.setData([]); } }
+  if (ri && candles.length) {
+    if (!rsiSeries) { rsiSeries = chart.addLineSeries({ color:'#ec4899', lineWidth:1, priceLineVisible:false, lastValueVisible:true, priceScaleId:'rsi' }); chart.priceScale('rsi').applyOptions({ scaleMargins:{ top:0.8, bottom:0 }, borderVisible:false }); }
+    rsiSeries.setData(rsi(candles));
+  } else if (rsiSeries) rsiSeries.setData([]);
+}
+
+function updateMarkers() {
+  if (!selectedMint || !candleSeries) return;
+  const markers = [];
+  state.positions.filter(p => p.mint === selectedMint).forEach(p => {
+    const t = Math.floor(new Date(p.entryTime).getTime() / 1000);
+    const isLong = p.side === 'buy' || p.side === 'long';
+    markers.push({ time: t, position: isLong ? 'belowBar' : 'aboveBar', color: isLong ? '#10b981' : '#f43f5e', shape: isLong ? 'arrowUp' : 'arrowDown', text: 'Entry ' + formatPrice(p.entryPrice) });
+  });
+  state.history.filter(h => h.mint === selectedMint).forEach(h => {
+    const exitT = Math.floor(new Date(h.exitTime).getTime() / 1000);
+    const isLong = h.side === 'buy' || h.side === 'long';
+    markers.push({ time: exitT, position: isLong ? 'aboveBar' : 'belowBar', color: '#fbbf24', shape: 'circle', text: 'Exit ' + formatPrice(h.exitPrice) });
+    const entryT = Math.floor(new Date(h.entryTime).getTime() / 1000);
+    if (!markers.some(m => m.time === entryT && m.text && m.text.startsWith('Entry'))) {
+      markers.push({ time: entryT, position: isLong ? 'belowBar' : 'aboveBar', color: isLong ? '#10b981' : '#f43f5e', shape: isLong ? 'arrowUp' : 'arrowDown', text: 'Entry ' + formatPrice(h.entryPrice) });
+    }
+  });
+  markers.sort((a, b) => a.time - b.time);
+  candleSeries.setMarkers(markers);
+}
+
+async function getSolPrice() {
+  try {
+    const r = await fetch(API_TOKENS + SOL_MINT);
+    const data = await r.json();
+    const pairs = Array.isArray(data) ? data : (data.pairs || []);
+    const solPair = pairs.find(p => p.priceUsd);
+    return solPair ? Number(solPair.priceUsd) : 150;
+  } catch { return 150; }
+}
+
+async function showQuotePreview(side, sizeUsd, quote, slippageBps) {
+  return new Promise(resolve => {
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    const inAmt = quote.inAmount;
+    const outAmt = quote.outAmount;
+    const priceImpact = quote.priceImpactPct || '0';
+    const isBuy = side === 'buy';
+    modal.innerHTML = `
+      <div class="modal-content">
+        <h3>Confirm Live Trade</h3>
+        <div style="font-size:0.82rem;margin:0.5rem 0;">
+          <div><strong>${isBuy ? 'Buy' : 'Sell'}</strong> ${escapeHtml(selectedPair.baseToken.symbol || selectedPair.baseToken.name)}</div>
+          <div style="margin-top:0.3rem;color:var(--muted);">Size: $${sizeUsd.toFixed(2)}</div>
+          <div>Slippage: ${(slippageBps/100).toFixed(1)}%</div>
+          <div>Price impact: ${Number(priceImpact).toFixed(2)}%</div>
+          <div style="margin-top:0.3rem;">You pay: ~${(inAmt / (isBuy ? 1e9 : Math.pow(10, selectedPair.baseToken.decimals||6))).toFixed(6)} ${isBuy ? 'SOL' : 'tokens'}</div>
+          <div>You receive: ~${(outAmt / (isBuy ? Math.pow(10, selectedPair.baseToken.decimals||6) : 1e9)).toFixed(6)} ${isBuy ? 'tokens' : 'SOL'}</div>
+        </div>
+        <div style="display:flex;gap:0.4rem;margin-top:0.6rem;">
+          <button id="confirmQuote" style="flex:1;">Sign & Send</button>
+          <button class="secondary" id="cancelQuote" style="flex:1;">Cancel</button>
+        </div>
+      </div>`;
+    document.body.appendChild(modal);
+    modal.querySelector('#confirmQuote').onclick = () => { modal.remove(); resolve(true); };
+    modal.querySelector('#cancelQuote').onclick = () => { modal.remove(); resolve(false); };
+  });
+}
+
+async function placeOrder(side) {
+  if (!selectedPair) { alert('Select a token first'); return; }
+  const size = parseFloat(document.getElementById('orderSize').value);
+  if (!size || size <= 0) return;
+  const price = Number(selectedPair.priceUsd);
+  if (state.mode === 'live') {
+    if (network === 'mainnet') { alert('Live mainnet trading is disabled in this test build. Switch to Localnet or Devnet, or use Paper.'); return; }
+    if (orderType === 'market') {
+      if (side === 'sell') { await poolShortFromOrder(size); return; }
+      alert('Buy / Long is not available on ' + NETWORKS[network].label + ' (no market there). Use Paper mode, or use Pool Short below.'); return;
+    }
+    alert('Limit orders on test networks are paper-only in this build.'); return;
+    const limit = parseFloat(document.getElementById('limitPrice').value);
+    if (!limit || limit <= 0) { alert('Enter limit price'); return; }
+    state.pending.push({ id: Date.now().toString(36)+Math.random().toString(36).slice(2,5), mint:selectedPair.baseToken.address, symbol:selectedPair.baseToken.symbol||selectedPair.baseToken.name, side, sizeUsd:size, limitPrice:limit, pairAddress:selectedPair.pairAddress, created:new Date().toISOString(), live: true });
+    saveState(); renderPending();
+    return;
+  }
+  if (orderType === 'market') fillOrder(side, size, price, 'market');
+  else {
+    const limit = parseFloat(document.getElementById('limitPrice').value);
+    if (!limit || limit <= 0) { alert('Enter limit price'); return; }
+    state.pending.push({ id: Date.now().toString(36)+Math.random().toString(36).slice(2,5), mint:selectedPair.baseToken.address, symbol:selectedPair.baseToken.symbol||selectedPair.baseToken.name, side, sizeUsd:size, limitPrice:limit, pairAddress:selectedPair.pairAddress, created:new Date().toISOString() });
+    saveState(); renderPending();
+  }
+}
+
+async function executeLiveSwap(side, sizeUsd) {
+  // Hard-disabled in this test build: the original sent a Jupiter swap to mainnet here.
+  alert('Live Jupiter trading is disabled in this test build (no mainnet transactions).'); return;
+  const tokenMint = selectedPair.baseToken.address;
+  const slippageBps = Math.round((parseFloat(document.getElementById('slippage').value) || 1) * 100);
+  try {
+    const solPrice = await getSolPrice();
+    let inputMint, outputMint, amount;
+    if (side === 'buy') {
+      inputMint = SOL_MINT; outputMint = tokenMint;
+      amount = Math.floor((sizeUsd / solPrice) * 1e9);
+    } else {
+      inputMint = tokenMint; outputMint = SOL_MINT;
+      const decimals = selectedPair.baseToken.decimals || 6;
+      amount = Math.floor((sizeUsd / Number(selectedPair.priceUsd)) * Math.pow(10, decimals));
+    }
+    if (amount <= 0) throw new Error('Amount too small');
+
+    const quoteRes = await fetch(`${JUP_QUOTE}?inputMint=${inputMint}&outputMint=${outputMint}&amount=${amount}&slippageBps=${slippageBps}`);
+    const quoteText = await quoteRes.text();
+    if (!quoteRes.ok) throw new Error('Quote failed: ' + quoteText.slice(0, 200));
+    const quote = JSON.parse(quoteText);
+
+    const confirmed = await showQuotePreview(side, sizeUsd, quote, slippageBps);
+    if (!confirmed) return;
+
+    const userPk = inAppKeypair ? inAppKeypair.publicKey.toString() : wallet.toString();
+    const swapRes = await fetch(JUP_SWAP, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quoteResponse: quote,
+        userPublicKey: userPk,
+        wrapAndUnwrapSol: true,
+        dynamicComputeUnitLimit: true,
+        prioritizationFeeLamports: 100000
+      })
+    });
+    const swapText = await swapRes.text();
+    if (!swapRes.ok) throw new Error('Swap build failed: ' + swapText.slice(0, 200));
+    const { swapTransaction } = JSON.parse(swapText);
+
+    const txBuf = Uint8Array.from(atob(swapTransaction), c => c.charCodeAt(0));
+    const tx = solanaWeb3.VersionedTransaction.deserialize(txBuf);
+
+    let rawTx;
+    if (inAppKeypair) {
+      tx.sign([inAppKeypair]);
+      rawTx = tx.serialize();
+    } else {
+      const provider = window.phantom?.solana || window.solana;
+      const signed = await provider.signTransaction(tx);
+      rawTx = signed.serialize();
+    }
+
+    const sig = await connection.sendRawTransaction(rawTx, { skipPreflight: false, maxRetries: 3 });
+    const latest = await connection.getLatestBlockhash();
+    await connection.confirmTransaction({ signature: sig, ...latest }, 'confirmed');
+
+    fillOrder(side, sizeUsd, Number(selectedPair.priceUsd), 'live');
+    alert('Confirmed: ' + sig.slice(0, 8) + '…\nhttps://solscan.io/tx/' + sig);
+    if (inAppKeypair) updateInAppWalletUI(); else updateWalletStatus();
+  } catch (e) {
+    console.error(e);
+    const msg = e.message || String(e);
+    alert('Live trade failed:\n' + msg.slice(0, 300));
+  }
+}
+
+function fillOrder(side, sizeUsd, fillPrice, type) {
+  const qty = sizeUsd / fillPrice;
+  state.positions.push({ id: Date.now().toString(36)+Math.random().toString(36).slice(2,5), mint:selectedPair.baseToken.address, symbol:selectedPair.baseToken.symbol||selectedPair.baseToken.name, side, entryPrice:fillPrice, markPrice:fillPrice, quantity:qty, notionalUsd:sizeUsd, entryTime:new Date().toISOString(), liquidity:selectedPair.liquidity?.usd||0, volume24h:selectedPair.volume?.h24||0, pairAddress:selectedPair.pairAddress, orderType:type });
+  saveState(); renderPositions(); updateMarkers();
+}
+
+function cancelPending(id) { state.pending = state.pending.filter(p => p.id !== id); saveState(); renderPending(); }
+function renderPending() {
+  const el = document.getElementById('pendingList');
+  if (!state.pending.length) { el.innerHTML = '<div class="empty" style="padding:0.5rem;">None</div>'; return; }
+  el.innerHTML = state.pending.map(p => {
+    const label = p.type === 'exit' ? 'EXIT' : p.side.toUpperCase();
+    const detail = p.type === 'exit' ? `Qty ${p.closeQty.toFixed(2)}` : `$${p.sizeUsd}`;
+    return `<div class="pending-item"><div><strong>${escapeHtml(p.symbol)}</strong> ${label}<div class="muted">${detail} @ $${p.limitPrice.toFixed(8)}</div></div><button class="secondary" style="padding:0.12rem 0.35rem;font-size:0.6rem;" onclick="cancelPending('${p.id}')">X</button></div>`;
+  }).join('');
+}
+
+function checkLimits(priceMap) {
+  const filled = [];
+  state.pending.forEach(ord => {
+    const info = priceMap[ord.mint]; if (!info) return;
+    const price = info.price;
+    if (ord.type === 'exit') {
+      const pos = state.positions.find(p => p.id === ord.positionId);
+      if (!pos) { filled.push(ord.id); return; }
+      const isLong = pos.side === 'buy' || pos.side === 'long';
+      const hit = isLong ? price >= ord.limitPrice : price <= ord.limitPrice;
+      if (hit) { executeClose(pos, Math.min(ord.closeQty, pos.quantity), price, 'limit'); filled.push(ord.id); }
+    } else {
+      if ((ord.side==='buy' && price <= ord.limitPrice) || (ord.side==='sell' && price >= ord.limitPrice)) {
+        if (false && ord.live) { // live limit fills disabled in this test build
+          const old = selectedPair;
+          selectedPair = info.pair || { baseToken:{address:ord.mint,symbol:ord.symbol,decimals:6}, priceUsd:price, pairAddress:ord.pairAddress };
+          executeLiveSwap(ord.side, ord.sizeUsd).then(() => { selectedPair = old; });
+        } else {
+          const old = selectedPair;
+          selectedPair = info.pair || { baseToken:{address:ord.mint,symbol:ord.symbol}, priceUsd:price, pairAddress:ord.pairAddress, liquidity:{usd:info.liq}, volume:{h24:info.vol} };
+          fillOrder(ord.side, ord.sizeUsd, price, 'limit');
+          selectedPair = old;
+        }
+        filled.push(ord.id);
+      }
+    }
+  });
+  if (filled.length) { state.pending = state.pending.filter(p => !filled.includes(p.id)); saveState(); renderPending(); updateMarkers(); }
+}
+
+function openCloseModal(id) {
+  const pos = state.positions.find(p => p.id === id);
+  if (!pos) return;
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  const isLong = pos.side === 'buy' || pos.side === 'long';
+  modal.innerHTML = `
+    <div class="modal-content">
+      <h3>Close ${escapeHtml(pos.symbol)}</h3>
+      <div style="font-size:0.78rem;color:var(--muted);margin-bottom:0.5rem;">
+        Entry ${formatPrice(pos.entryPrice)} · Mark ${formatPrice(pos.markPrice)}
+      </div>
+      <div class="size-presets">
+        <button class="secondary" onclick="setClosePct(25)">25%</button>
+        <button class="secondary" onclick="setClosePct(50)">50%</button>
+        <button class="secondary" onclick="setClosePct(75)">75%</button>
+        <button class="secondary active-tf" onclick="setClosePct(100)">100%</button>
+      </div>
+      <input type="number" id="closePct" value="100" min="1" max="100" style="width:100%;margin:0.3rem 0;" oninput="updateClosePreview()">
+      <div class="order-type-tabs">
+        <button id="closeMkt" class="secondary active-tf" onclick="setCloseType('market')">Market</button>
+        <button id="closeLmt" class="secondary" onclick="setCloseType('limit')">Limit</button>
+      </div>
+      <div id="closeLimitRow" style="display:none;margin-bottom:0.4rem;">
+        <input type="number" id="closeLimitPrice" step="any" value="${pos.markPrice}" style="width:100%;">
+      </div>
+      <div id="closePreview" style="font-size:0.78rem;margin-bottom:0.6rem;padding:0.4rem;background:var(--card);border-radius:8px;"></div>
+      <div style="display:flex;gap:0.4rem;">
+        <button id="confirmClose" style="flex:1;">Confirm</button>
+        <button class="secondary" onclick="this.closest('.modal').remove()" style="flex:1;">Cancel</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  let closeType = 'market';
+  function setClosePct(pct) { modal.querySelector('#closePct').value = pct; updateClosePreview(); }
+  function setCloseType(t) {
+    closeType = t;
+    modal.querySelector('#closeMkt').classList.toggle('active-tf', t==='market');
+    modal.querySelector('#closeLmt').classList.toggle('active-tf', t==='limit');
+    modal.querySelector('#closeLimitRow').style.display = t==='limit' ? 'block' : 'none';
+    updateClosePreview();
+  }
+  function updateClosePreview() {
+    const pct = Math.min(100, Math.max(1, parseFloat(modal.querySelector('#closePct').value) || 100));
+    const closeQty = pos.quantity * (pct / 100);
+    const pnl = isLong ? (pos.markPrice - pos.entryPrice) * closeQty : (pos.entryPrice - pos.markPrice) * closeQty;
+    modal.querySelector('#closePreview').innerHTML = `Closing ${pct}% · Est. P&L: <span class="${pnl>=0?'pos':'neg'}">$${pnl.toFixed(2)}</span>`;
+  }
+  window.setClosePct = setClosePct;
+  window.setCloseType = setCloseType;
+  updateClosePreview();
+  modal.querySelector('#confirmClose').onclick = async () => {
+    const pct = Math.min(100, Math.max(1, parseFloat(modal.querySelector('#closePct').value) || 100));
+    const closeQty = pos.quantity * (pct / 100);
+    const closeUsd = closeQty * pos.markPrice;
+    if (state.mode === 'live' && closeType === 'market') { modal.remove(); await executeLiveSwap(isLong ? 'sell' : 'buy', closeUsd); return; }
+    if (closeType === 'market') executeClose(pos, closeQty, pos.markPrice, 'market');
+    else {
+      const limit = parseFloat(modal.querySelector('#closeLimitPrice').value);
+      if (!limit || limit <= 0) { alert('Enter limit price'); return; }
+      state.pending.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2,5), type: 'exit', positionId: pos.id, mint: pos.mint, symbol: pos.symbol, side: isLong ? 'sell' : 'buy', closeQty, limitPrice: limit, pairAddress: pos.pairAddress, created: new Date().toISOString() });
+      saveState(); renderPending();
+    }
+    modal.remove();
+  };
+}
+
+function executeClose(pos, closeQty, exitPrice, orderType) {
+  const isLong = pos.side === 'buy' || pos.side === 'long';
+  const pnl = isLong ? (exitPrice - pos.entryPrice) * closeQty : (pos.entryPrice - exitPrice) * closeQty;
+  const pct = pos.quantity ? (closeQty / pos.quantity * 100) : 100;
+  state.history.unshift({ ...pos, quantity: closeQty, exitPrice, realizedPnl: pnl, exitTime: new Date().toISOString(), orderType, closePct: Math.round(pct) });
+  if (closeQty >= pos.quantity * 0.999) state.positions = state.positions.filter(p => p.id !== pos.id);
+  else { pos.quantity -= closeQty; pos.notionalUsd = pos.quantity * pos.entryPrice; }
+  saveState(); renderPositions(); renderHistory(); updateMarkers();
+}
+
+function renderPositions() {
+  const el = document.getElementById('positions');
+  if (!state.positions.length) { el.innerHTML = '<div class="empty">No open positions</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>Token</th><th>Side</th><th>P&L</th><th></th></tr></thead><tbody>
+    ${state.positions.map(p => {
+      const pnl = (p.side==='buy'||p.side==='long') ? (p.markPrice-p.entryPrice)*p.quantity : (p.entryPrice-p.markPrice)*p.quantity;
+      const cls = pnl>=0?'pos':'neg'; const sc = (p.side==='buy'||p.side==='long')?'pos':'neg';
+      return `<tr onclick="focusPosition('${p.mint}')"><td><strong>${escapeHtml(p.symbol)}</strong></td><td class="${sc}">${p.side.toUpperCase()}</td><td class="${cls}">$${pnl.toFixed(2)}</td><td><button class="secondary" style="padding:0.15rem 0.35rem;font-size:0.62rem;" onclick="event.stopPropagation();openCloseModal('${p.id}')">Close</button></td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function focusPosition(mint) {
+  const pos = state.positions.find(p => p.mint === mint); if (!pos) return;
+  selectedMint = mint;
+  selectedPair = { baseToken:{address:pos.mint,symbol:pos.symbol}, pairAddress:pos.pairAddress, priceUsd:pos.markPrice, liquidity:{usd:pos.liquidity}, volume:{h24:pos.volume24h}, priceChange:{h24:0}, marketCap:0 };
+  updateChartPanel(selectedPair); loadCandles();
+}
+
+function renderHistory() {
+  const el = document.getElementById('history');
+  if (!state.history.length) { el.innerHTML = '<div class="empty">No closed trades</div>'; return; }
+  el.innerHTML = `<table><thead><tr><th>Token</th><th>Side</th><th>P&L</th></tr></thead><tbody>
+    ${state.history.map(h => `<tr><td><strong>${escapeHtml(h.symbol)}</strong></td><td>${h.side.toUpperCase()}</td><td class="${h.realizedPnl>=0?'pos':'neg'}">$${h.realizedPnl.toFixed(2)}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  event.currentTarget.classList.add('active');
+  document.getElementById('positions').classList.toggle('hidden', name !== 'positions');
+  document.getElementById('history').classList.toggle('hidden', name !== 'history');
+  if (name === 'history') renderHistory(); else renderPositions();
+}
+
+async function refreshMarks() {
+  const mints = new Set();
+  if (selectedMint) mints.add(selectedMint);
+  state.positions.forEach(p => mints.add(p.mint));
+  state.pending.forEach(p => mints.add(p.mint));
+  if (!mints.size) return;
+  try {
+    const r = await fetch(API_TOKENS + [...mints].join(','));
+    const data = await r.json();
+    const pairs = Array.isArray(data) ? data : (data.pairs || []);
+    const priceMap = {};
+    pairs.forEach(p => {
+      if (p.chainId === 'solana' && p.baseToken && p.priceUsd) {
+        const a = p.baseToken.address;
+        if (!priceMap[a] || (p.liquidity?.usd||0) > (priceMap[a].liq||0))
+          priceMap[a] = { price:Number(p.priceUsd), liq:p.liquidity?.usd||0, vol:p.volume?.h24||0, change:p.priceChange?.h24||0, pair:p };
+      }
+    });
+    let changed = false;
+    state.positions.forEach(p => { if (priceMap[p.mint]) { const n = priceMap[p.mint].price; if (Math.abs(n-p.markPrice)>p.markPrice*0.00001) changed=true; p.markPrice=n; } });
+    checkLimits(priceMap);
+    if (selectedMint && priceMap[selectedMint]) {
+      const info = priceMap[selectedMint];
+      document.getElementById('chartPrice').textContent = formatPrice(info.price);
+      document.getElementById('chartPrice').className = info.change >= 0 ? 'pos' : 'neg';
+      if (info.pair) updateChartPanel(info.pair);
+    }
+    if (changed) { saveState(); renderPositions(); }
+  } catch {}
+}
+
+// ===================== Pool Short (lending pool integration, test networks) =====================
+const NETWORKS = JSON.parse(document.getElementById('networkConfig').textContent);
+const qs = new URLSearchParams(location.search);
+let network = 'localnet';
+let poolSess = null, poolState = null, poolBusy = false, poolTimer = null, poolCfgLoaded = false;
+const POOL_FEE_BPS = 30n; // test desk fee, used for P&L estimates only
+// ngrok's free plan serves a browser warning page unless this header is present.
+// Harmless on localhost / e2e. After the user clicks past the warning once, fetches still work.
+const TUNNEL_HDR = {}; // static build: no tunnel (a custom header would make the public RPC refuse CORS)
+function tunnelFetch(url, opts) {
+  opts = opts || {};
+  return fetch(url, { ...opts, headers: { ...TUNNEL_HDR, ...(opts.headers || {}) } });
+}
+
+function fmtUnits(v, dec, dp) {
+  v = BigInt(v); const neg = v < 0n; if (neg) v = -v;
+  const base = 10n ** BigInt(dec); const whole = v / base; let frac = (v % base).toString().padStart(dec, '0');
+  frac = frac.slice(0, dp === undefined ? dec : dp);
+  return (neg ? '-' : '') + whole.toLocaleString('en-US') + (frac && Number(frac) !== 0 ? '.' + frac : (dp ? '.' + '0'.repeat(dp) : ''));
+}
+function toUnits(str, dec) {
+  const t = String(str).trim(); if (!/^\d*(\.\d*)?$/.test(t) || t === '' || t === '.') throw Error('Enter a positive number');
+  const [w, f = ''] = t.split('.'); return BigInt(w || '0') * 10n ** BigInt(dec) + BigInt((f + '0'.repeat(dec)).slice(0, dec) || '0');
+}
+// Static build: public devnet RPC first; on a network error / 429 / 5xx / 403 retry once on the fallback (the Worker's /rpc).
+async function rpcFetchWithFallback(url, init) {
+  const fb = NETWORKS[network] && NETWORKS[network].rpcFallback;
+  try {
+    const r = await fetch(url, init);
+    if (fb && (r.status === 429 || r.status === 403 || r.status >= 500)) return fetch(fb, init);
+    return r;
+  } catch (e) { if (fb) return fetch(fb, init); throw e; }
+}
+function getConnection() {
+  const n = NETWORKS[network];
+  const c = new solanaWeb3.Connection(n.rpc, { commitment: 'confirmed', fetch: rpcFetchWithFallback });
+  // Hosted HTTP tunnels often do not proxy Solana websockets (serveo returns 502 on Upgrade).
+  // Close the socket so confirmation and subscriptions don't hang until a blockhash expires.
+  if (!isPageLoopback()) {
+    try {
+      if (c._rpcWebSocket) {
+        c._rpcWebSocket.close();
+        c._rpcWebSocketIdleTimeout = null;
+      }
+    } catch (e) {}
+  }
+  return c;
+}
+async function loadPoolConfigFile() {
+  const url = qs.get('config') || 'pool-config.json';
+  try {
+    const r = await tunnelFetch(url, { cache: 'no-store' });
+    if (r.ok) {
+      const j = await r.json();
+      for (const k of ['localnet', 'devnet']) if (j[k]) { const { poolEnabled, ...rest } = j[k]; NETWORKS[k] = { ...NETWORKS[k], ...rest }; }
+      // j.mainnet is ignored on purpose: mainnet pool features cannot be turned on from a JSON file.
+    }
+  } catch (e) { /* no config file: pool panel will say so */ }
+  // ?rpc= override for test networks only (e.g. a validator on another port, or a hosted tunnel).
+  const rpc = qs.get('rpc');
+  if (rpc && network !== 'mainnet') { PoolClient.assertRpcAllowed(network, rpc); NETWORKS[network].rpc = rpc; }
+  // Hosted share: when this page is served over a public HTTPS tunnel (not loopback) and no ?rpc=
+  // was given, talk to the same-origin RPC proxy at /rpc (see test-services.cjs --proxy-rpc).
+  if (!rpc && network === 'devnet' && !NETWORKS.devnet.rpcFallback && servicesUrl()) { NETWORKS.devnet.rpcFallback = servicesUrl().replace(/\/$/, '') + '/rpc'; }
+  if (false) {
+    const hostedRpc = pageBase() + '/rpc'; // v2: honours a path prefix such as /v2/
+    PoolClient.assertRpcAllowed('localnet', hostedRpc);
+    NETWORKS.localnet.rpc = hostedRpc;
+  }
+  poolCfgLoaded = true;
+}
+function isPageLoopback() {
+  const h = (location.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '';
+}
+async function initNetwork() {
+  const want = 'devnet';
+  network = 'devnet';
+  document.getElementById('netSelect').value = network;
+  await loadPoolConfigFile();
+  applyNetwork();
+  if (!servicesUrl()) poolNotify('info', 'Test services (desk, faucet, live price) are not connected yet: pool-config.json devnet.servicesUrl is empty. Viewing works; trading waits for the Cloudflare Worker.');
+}
+function setNetwork(n) {
+  if (!NETWORKS[n]) return;
+  network = n; safeStorage.setItem('mtp_network', n);
+  wallet = null; document.getElementById('walletBtn').textContent = 'Phantom';
+  applyNetwork();
+}
+function applyNetwork() {
+  const n = NETWORKS[network];
+  connection = getConnection();
+  loadInAppWallet();
+  // Two gates: the network entry AND the hard code flag for mainnet.
+  const enabled = !!n.poolEnabled && (network !== 'mainnet' || PoolClient.MAINNET_POOL_ENABLED);
+  document.getElementById('poolNetBadge').textContent = enabled ? n.label.toUpperCase() + ' · TEST' : 'DISABLED ON MAINNET';
+  ['openShortBtn', 'closeShortBtn', 'faucetBtn', 'shortCollateral', 'shortLtv', 'closePctPool', 'poolSigner', 'openTrigger', 'closeTrigger', 'openMktBtn', 'openLmtBtn', 'closeMktBtn', 'closeLmtBtn', 'closeStopBtn', 'openTrigPriceBtn', 'openTrigMcBtn', 'closeTrigPriceBtn', 'closeTrigMcBtn'].forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !enabled; });
+  document.getElementById('faucetBtn').classList.toggle('hidden', network !== 'devnet');
+  const priceCtl = document.getElementById('testPriceCtl');
+  if (priceCtl) priceCtl.classList.toggle('hidden', network !== 'devnet');
+  const hostedNote = document.getElementById('hostedNote');
+  if (hostedNote) hostedNote.classList.toggle('hidden', false);
+  document.getElementById('swapVenueNote').textContent = enabled
+    ? 'Swap venue: TEST swap desk on DEVNET (scripted counterparty at the pool oracle price ± 0.30%). Not a real market. Open Short = deposit + borrow test MEME + sell it to the desk; Close Short = buy it back + repay + withdraw.'
+    : 'Pool features are hard-disabled on mainnet (MAINNET_POOL_ENABLED = false in pool-client.js). Market data and Paper mode still work.';
+  if (poolTimer) clearInterval(poolTimer);
+  if (typeof poolBeatTimer !== 'undefined' && poolBeatTimer) clearInterval(poolBeatTimer);
+  poolSess = null; poolState = null;
+  if (!enabled) { document.getElementById('poolNetStatus').textContent = 'Mainnet: read-only market data. No pool transactions.'; document.getElementById('poolMarket').innerHTML = ''; document.getElementById('poolPosition').innerHTML = ''; document.getElementById('poolWallet').innerHTML = ''; updateLiveHeartbeat('off'); return; }
+  poolRefresh(true);
+  startPoolClock();
+}
+// Test services (desk + faucet): ?services= > the page's own origin (test-services.cjs serves the app) > config.
+// v2: the page may be served under a path prefix (https://host/v2/meme-trader-pool.html); services and the
+// RPC proxy live under the same prefix.
+function pageBase() { return location.origin + location.pathname.replace(/\/[^/]*$/, ''); }
+function servicesUrl() { const n = NETWORKS[network]; return qs.get('services') || n.servicesUrl || ''; }
+function poolNotify(kind, text) {
+  const el = document.getElementById('poolMsg');
+  el.className = 'pool-msg ' + kind; el.textContent = text; el.dataset.kind = kind;
+}
+function explorerLink(sig) { return (NETWORKS[network].explorer || '').replace('{sig}', sig); }
+function currentSigner() {
+  const mode = document.getElementById('poolSigner').value;
+  if (mode === 'phantom') {
+    const provider = window.phantom?.solana || window.solana;
+    if (!provider?.isPhantom || !wallet) return null;
+    return PoolClient.phantomSigner(provider, wallet);
+  }
+  return inAppKeypair ? PoolClient.keypairSigner(inAppKeypair) : null;
+}
+function getSession() {
+  const n = NETWORKS[network];
+  if (!n.pool) throw Error('No pool configured for ' + n.label + '. Run scripts/setup-localnet.cjs (it writes pool-config.json).');
+  const signer = currentSigner();
+  const key = network + '|' + n.rpc + '|' + n.pool + '|' + (signer ? signer.publicKey.toString() : '-') + '|' + document.getElementById('poolSigner').value;
+  if (poolSess && poolSess._key === key) return poolSess;
+  poolSess = new PoolClient.PoolSession({
+    connection: getConnection(), network, config: n,
+    signer: signer || { publicKey: null, signTransaction() { throw Error('No wallet'); } },
+    swap: n.swap === 'test-desk' ? PoolClient.testDeskAdapter(servicesUrl()) : PoolClient.jupiterAdapter(),
+    priceAdapter: makePriceAdapter(n),
+    log: m => console.log('[pool]', m),
+  });
+  poolSess._key = key; poolSess._hasSigner = !!signer;
+  poolSess.beforeSign = async (label) => {
+    if (!/borrow|withdraw/.test(label || '')) return;
+    try { await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/price/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { /* the heartbeat keeper is the fallback */ }
+  };
+  return poolSess;
+}
+// v2 Pyth-mode pools: every borrow/withdraw carries its own Pyth price update in the same transaction.
+//   pythAdapter 'mock-localnet' — localnet tests: the mock receiver writes the test quote from /test/pyth-quote
+//   pythAccount '<pubkey>'      — read an already-posted, fully verified PriceUpdateV2 account (e.g. a sponsored feed)
+function makePriceAdapter(n) {
+  if (n.oracle !== 'pyth') return null;
+  if (n.pythAdapter === 'mock-localnet') {
+    if (network !== 'localnet') throw Error('mock Pyth adapter is localnet-only');
+    return PoolClient.mockPythAdapter({ connection: getConnection(), network, feedId: n.pythFeedId,
+      getQuote: async () => {
+        const r = await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/test/pyth-quote', { cache: 'no-store' });
+        const j = await r.json(); if (!r.ok) throw Error('Pyth quote: ' + (j.error || r.status));
+        return { price: BigInt(j.price), conf: BigInt(j.conf), expo: j.expo };
+      } });
+  }
+  if (n.pythAccount) return PoolClient.accountPythAdapter({ connection: getConnection(), account: n.pythAccount });
+  throw Error('Pyth pool configured without a price adapter (set pythAdapter or pythAccount in pool-config.json)');
+}
+function recKey() { const n = NETWORKS[network]; return network + ':' + n.pool + ':' + (poolSess?.a.owner?.toString() || '-'); }
+function getRec() { state.poolRecords = state.poolRecords || {}; return state.poolRecords[recKey()]; }
+function setRec(r) { state.poolRecords = state.poolRecords || {}; if (r) state.poolRecords[recKey()] = r; else delete state.poolRecords[recKey()]; saveState(); }
+
+let poolRefreshInFlight = false, poolRefreshFails = 0, lastRefreshError = '';
+async function poolRefresh(force) {
+  if (poolRefreshInFlight && !force) return;
+  if (poolBusy && !force) return;
+  poolRefreshInFlight = true;
+  const statusEl = document.getElementById('poolNetStatus');
+  try {
+    const sess = getSession();
+    await sess.verify();
+    const s = await sess.load();
+    poolState = s;
+    poolRefreshFails = 0; lastRefreshError = '';
+    noteNewPoolIfChanged();
+    try { renderPool(); } catch (e) { console.error('renderPool', e); }
+    try { onPoolStateTick(); } catch (e) {
+      console.error('onPoolStateTick', e);
+      try {
+        if (poolState && poolState.memeUsd > 0) {
+          appendPoolTick(poolState.memeUsd);
+          if (isPoolChart()) renderPoolCandles(false);
+          else if (typeof tickMarketChart === 'function') tickMarketChart();
+        }
+      } catch (e2) { console.error('onPoolStateTick recovery', e2); }
+    }
+    updateLiveHeartbeat('live');
+    if (!poolBusy) await checkPoolOrders();
+  } catch (e) {
+    poolRefreshFails += 1;
+    lastRefreshError = (e && e.message) || String(e);
+    statusEl.textContent = (NETWORKS[network].label) + ': ' + lastRefreshError;
+    statusEl.dataset.error = '1';
+    updateLiveHeartbeat('err');
+    try { await tickPriceFallback(); } catch (e2) {}
+    if (poolRefreshFails <= 6) setTimeout(() => { poolRefresh(true); }, Math.min(8000, 1000 * poolRefreshFails));
+  } finally {
+    poolRefreshInFlight = false;
+  }
+}
+function renderPool() {
+  const s = poolState, sess = poolSess, n = NETWORKS[network]; if (!s) return;
+  const c = s.pool.config, cs = n.collateralSymbol || 'USDC', bs = n.borrowSymbol || 'MEME';
+  document.querySelectorAll('.collSym').forEach(e => e.textContent = cs);
+  document.getElementById('poolMaxLtv').textContent = (c.ltvBps / 100).toString();
+  document.getElementById('shortLtv').max = c.ltvBps / 100;
+  const st = document.getElementById('poolNetStatus'); st.dataset.error = '';
+  st.textContent = `${n.label} · genesis checked · program ${n.programId.slice(0, 4)}…${n.programId.slice(-4)} · pool ${n.pool.slice(0, 4)}…${n.pool.slice(-4)}`;
+  const ageCls = s.fresh ? 'pos' : 'neg';
+  const pyth = s.oracleMode === 'pyth';
+  const ageText = pyth
+    ? (s.fresh ? 'Pyth · posted with each trade' : `${s.priceAge}s (STALE Pyth update — borrow/withdraw need ≤ ${s.maxAgeStrict}s)`)
+    : `${s.priceAge}s ${s.fresh ? '(fresh)' : '(STALE — keeper down? borrow/withdraw need ≤ ' + c.maxPriceAgeStrict + 's)'}`;
+  const mk = document.getElementById('poolMarket');
+  mk.dataset.priceScaled = s.price.price.toString(); mk.dataset.priceAge = String(s.priceAge); mk.dataset.clock = s.now.toString();
+  mk.innerHTML = `
+    <div class="kv"><span>${escapeHtml(bs)} price (${pyth ? 'Pyth oracle' : 'pool oracle'})</span><span id="poolPriceUsd">${formatPrice(s.memeUsd)}</span></div>
+    <div class="kv"><span>Oracle${pyth ? '' : ' age'}</span><span id="poolPriceAge" class="${ageCls}" data-mode="${s.oracleMode}">${ageText}</span></div>
+    <div class="kv"><span>Pool liquidity</span><span id="poolLiquidity">${fmtUnits(s.poolNow.availableLiquidity, s.dBorrow, 2)} ${escapeHtml(bs)}</span></div>
+    <div class="kv"><span>Borrow APR · utilization</span><span id="poolApr">${(Number(s.rate.apr) / 100).toFixed(2)}% · ${(Number(s.rate.util) / 100).toFixed(2)}%</span></div>
+    <div class="kv"><span>Max LTV · liquidation at</span><span>${c.ltvBps / 100}% · ${c.liquidationThresholdBps / 100}% (bonus ${c.liquidationBonusBps / 100}%)</span></div>`;
+  const w = document.getElementById('poolWallet');
+  if (!sess._hasSigner) { w.innerHTML = document.getElementById('poolSigner').value === 'phantom' ? 'Tap Connect Phantom (above) to sign.' : 'Create or import an in-app test wallet above.'; }
+  else {
+    w.dataset.owner = sess.a.owner.toString(); w.dataset.usdc = s.walletColl.toString(); w.dataset.meme = s.walletBorrow.toString(); w.dataset.sol = s.sol.toString();
+    w.innerHTML = `<div class="kv"><span>Signer</span><span id="poolOwner">${sess.a.owner.toString().slice(0, 4)}…${sess.a.owner.toString().slice(-4)} (${document.getElementById('poolSigner').value === 'phantom' ? 'Phantom' : 'in-app'})</span></div>
+      <div class="kv"><span>SOL</span><span id="poolSol">${fmtUnits(s.sol, 9, 4)}</span></div>
+      <div class="kv"><span>${escapeHtml(cs)} in wallet</span><span id="poolWalletUsdc">${fmtUnits(s.walletColl, s.dColl, 2)}</span></div>
+      <div class="kv"><span>${escapeHtml(bs)} in wallet</span><span id="poolWalletMeme">${fmtUnits(s.walletBorrow, s.dBorrow, 2)}</span></div>`;
+  }
+  poolPreview();
+  renderPoolPosition();
+}
+function poolPreview() {
+  const el = document.getElementById('shortPreview'); const s = poolState; if (!s || !poolSess) { el.textContent = ''; return; }
+  try {
+    const n = NETWORKS[network];
+    const coll = toUnits(document.getElementById('shortCollateral').value || '0', s.dColl);
+    const ltv = Math.round(parseFloat(document.getElementById('shortLtv').value) * 100);
+    if (!(ltv > 0)) throw Error('Enter an LTV %');
+    if (ltv > s.pool.config.ltvBps) throw Error(`LTV above the pool maximum (${s.pool.config.ltvBps / 100}%) would be rejected (BorrowLimit)`);
+    const pv = poolSess.previewShort(coll, ltv);
+    el.dataset.borrow = pv.borrow.toString();
+    el.innerHTML = `Borrow &amp; sell <b id="pvBorrow">${fmtUnits(pv.borrow, s.dBorrow, 2)}</b> ${escapeHtml(n.borrowSymbol || 'MEME')} → ~<b>${fmtUnits(pv.estProceeds * (10000n - POOL_FEE_BPS) / 10000n, s.dColl, 2)}</b> ${escapeHtml(n.collateralSymbol || 'USDC')}<br>
+      Health after: <b>${isFinite(pv.health) ? pv.health.toFixed(3) : '—'}</b> · liquidation if ${escapeHtml(n.borrowSymbol || 'MEME')} ≥ <b>${pv.liqPriceUsd ? formatPrice(pv.liqPriceUsd) : '—'}</b>`;
+  } catch (e) { el.textContent = e.message; el.dataset.borrow = ''; }
+}
+function renderPoolPosition() {
+  const s = poolState, el = document.getElementById('poolPosition'), n = NETWORKS[network];
+  if (!s || !poolSess?._hasSigner) { el.innerHTML = ''; return; }
+  const rec = getRec();
+  const cs = escapeHtml(n.collateralSymbol || 'USDC'), bs = escapeHtml(n.borrowSymbol || 'MEME');
+  let status = 'NONE', note = '';
+  const has = s.position && (s.collateral > 0n || s.debtShares > 0n);
+  if (rec && s.collateral < BigInt(rec.collateral)) {
+    const seized = BigInt(rec.collateral) - s.collateral;
+    status = s.debtShares === 0n && s.collateral === 0n ? (rec.badDebt ? 'LIQUIDATED · BAD DEBT WRITTEN OFF' : 'LIQUIDATED') : 'PARTIALLY LIQUIDATED';
+    note = `Liquidators seized ${fmtUnits(seized, s.dColl, 2)} ${cs} of your collateral.`;
+  } else if (s.liquidatable) status = 'LIQUIDATABLE';
+  else if (has && s.debtShares > 0n) status = 'OPEN';
+  else if (has) status = 'COLLATERAL ONLY';
+  el.dataset.status = status; el.dataset.collateral = s.collateral.toString(); el.dataset.debtShares = s.debtShares.toString();
+  el.dataset.debt = s.debt.toString(); el.dataset.health = String(s.health); el.dataset.liqUsd = String(s.liqPriceUsd ?? ''); el.dataset.clock = s.now.toString();
+  el.dataset.liqPriceScaled = s.liqPriceScaled ? s.liqPriceScaled.toString() : '';
+  if (status === 'NONE') { el.innerHTML = '<div class="empty" style="padding:0.4rem;">No pool position</div>'; syncOpenButtonLabel(); updatePriceLines(); return; }
+  // Unrealized P&L: sale proceeds - cost to buy back the debt now (oracle price + desk fee) - fees already paid
+  let pnlHtml = '';
+  if (rec && s.debt > 0n) {
+    const buyback = s.debtValueColl * (10000n + POOL_FEE_BPS) / 10000n;
+    const pnl = BigInt(rec.proceeds) - BigInt(rec.buyCost || 0) - buyback + (s.walletBorrow > s.debt ? 0n : s.walletBorrow * PoolClient.SCALE / s.price.price);
+    el.dataset.pnl = pnl.toString();
+    pnlHtml = `<div class="kv"><span>Unrealized P&amp;L (est.)</span><span id="posPnl" class="${pnl >= 0n ? 'pos' : 'neg'}">${fmtUnits(pnl, s.dColl, 2)} ${cs}</span></div>`;
+  }
+  const book = (typeof getBook === 'function') ? getBook() : null;
+  let avgHtml = '';
+  if (book && book.open && book.avgEntryPrice > 0) {
+    el.dataset.avgEntry = String(book.avgEntryPrice);
+    el.dataset.avgMc = String(book.avgEntryMc || '');
+    el.dataset.qtyRaw = String(book.qtyRaw || '0');
+    avgHtml = `<div class="kv"><span>Avg entry (weighted)</span><span id="posAvgEntry">${formatPrice(book.avgEntryPrice)}${book.avgEntryMc ? ' · MC ' + formatMc(book.avgEntryMc) : ''}</span></div>
+    <div class="kv"><span>Short size (at entry fills)</span><span id="posAvgQty">${fmtUnits(book.qtyRaw || '0', s.dBorrow, 2)} ${bs}</span></div>`;
+  }
+  const hcls = s.health === Infinity ? 'pos' : (s.health < 1 ? 'neg' : (s.health < 1.1 ? '' : 'pos'));
+  el.innerHTML = `<div class="kv"><span>Status</span><span id="posStatus" class="${status.includes('LIQUIDAT') ? 'neg' : 'pos'}">${status}</span></div>
+    ${note ? `<div class="kv"><span></span><span id="posNote" class="neg">${note}</span></div>` : ''}
+    <div class="kv"><span>Collateral</span><span id="posCollateral">${fmtUnits(s.collateral, s.dColl, 6)} ${cs}</span></div>
+    <div class="kv"><span>Debt (incl. interest)</span><span id="posDebt">${fmtUnits(s.debt, s.dBorrow, 6)} ${bs}</span></div>
+    <div class="kv"><span>Debt value</span><span id="posDebtValue">${fmtUnits(s.debtValueColl, s.dColl, 2)} ${cs}</span></div>
+    <div class="kv"><span>LTV now</span><span id="posLtv">${(s.ltvNow * 100).toFixed(2)}%</span></div>
+    <div class="kv"><span>Health (≥1 safe)</span><span id="posHealth" class="${hcls}">${s.health === Infinity ? '∞' : s.health.toFixed(4)}</span></div>
+    <div class="kv"><span>Liquidation price</span><span id="posLiqPrice">${s.liqPriceUsd ? formatPrice(s.liqPriceUsd) : '—'} per ${bs}</span></div>
+    ${avgHtml}
+    ${pnlHtml}`;
+  syncOpenButtonLabel();
+  updatePriceLines();
+}
+function friendly(e) {
+  const m = e.parsed ? e.parsed.message : (e.message || String(e));
+  if (/Failed to fetch|NetworkError|ECONNREFUSED/i.test(m)) return 'Cannot reach the network or test services (' + servicesUrl() + ', RPC ' + NETWORKS[network].rpc + '). Is the local validator / scripts/test-services.cjs running? (' + m + ')';
+  if (/ERR_NGROK|503\s*:\s*<!DOCTYPE/i.test(m)) return 'The public test URL dropped for a moment (the tunnel). Wait a few seconds and try again.';
+  return m;
+}
+async function withBusy(btnId, label, fn) {
+  if (poolBusy) return false; poolBusy = true;
+  const b = document.getElementById(btnId); const old = b.textContent; b.disabled = true; b.textContent = label;
+  let ok = false;
+  try { await fn(); ok = true; } catch (e) {
+    console.error(e);
+    const msg = friendly(e);
+    poolNotify('err', msg); document.getElementById('poolMsg').dataset.error = e.parsed?.name || 'Error';
+    alert('Pool action failed:\n' + msg.slice(0, 400));
+  } finally { b.disabled = false; b.textContent = old; poolBusy = false; await poolRefresh(true); }
+  return ok;
+}
+function requireSigner() {
+  const sess = getSession(); if (!sess._hasSigner) throw Error(document.getElementById('poolSigner').value === 'phantom' ? 'Tap Connect Phantom first.' : 'Create or import an in-app test wallet first.');
+  return sess;
+}
+async function poolOpenShort(collOverride) {
+  if (collOverride === undefined && poolOpenType === 'limit') {
+    try { await placePoolOrder('limit-short'); }
+    catch (e) {
+      const msg = friendly(e);
+      poolNotify('err', msg); document.getElementById('poolMsg').dataset.error = e.parsed?.name || 'Error';
+      alert('Pool action failed:\n' + msg.slice(0, 400));
+    }
+    return;
+  }
+  return executePoolOpen(collOverride);
+}
+async function executePoolOpen(collOverride) {
+  return withBusy('openShortBtn', 'Opening…', async () => {
+    await ensureTradeAllowed();
+    const sess = requireSigner(); const s = await sess.load();
+    try { finalizeLiquidatedShort(s); } catch (e) { console.warn('finalizeLiquidatedShort', e); }
+    const coll = collOverride !== undefined ? collOverride : toUnits(document.getElementById('shortCollateral').value || '0', s.dColl);
+    const ltv = Math.round(parseFloat(document.getElementById('shortLtv').value) * 100);
+    if (ltv > s.pool.config.ltvBps) throw Error(`LTV ${ltv / 100}% is above the pool maximum ${s.pool.config.ltvBps / 100}%`);
+    poolNotify('info', 'Step 1/2: deposit collateral + borrow (sign)…');
+    const r = await sess.openShort({ collateral: coll, targetLtvBps: ltv }).catch(e => {
+      if (e.partial) { const rec = getRec() || { collateral: '0', proceeds: '0', buyCost: '0', sigs: [] }; rec.collateral = (BigInt(rec.collateral) + coll).toString(); rec.sigs.push(e.partial.borrowSig); setRec(rec); }
+      throw e;
+    });
+    const rec = getRec() || { collateral: '0', proceeds: '0', buyCost: '0', sigs: [], openedAt: new Date().toISOString(), entryPriceUsd: sess.state.memeUsd };
+    rec.collateral = sess.state.collateral.toString(); rec.proceeds = (BigInt(rec.proceeds) + r.proceeds).toString(); rec.sigs.push(r.borrowSig, r.sellSig);
+    if (!rec.openedAt) rec.openedAt = new Date().toISOString();
+    if (rec.entryPriceUsd == null) rec.entryPriceUsd = sess.state.memeUsd;
+    const n = NETWORKS[network];
+    const prevBook = getBook();
+    const adding = !!(prevBook && prevBook.open && BigInt(prevBook.qtyRaw || '0') > 0n);
+    const fillPrice = liveFillPriceUsd(sess, r);
+    recordPoolEntry({ id: r.borrowSig || r.sellSig, priceUsd: fillPrice, qtyRaw: r.borrowed.toString(), mint: n.borrowMint, sigs: [r.borrowSig, r.sellSig].filter(Boolean), adding });
+    const book = getBook();
+    rec.avgEntryPrice = book.avgEntryPrice; rec.avgEntryMc = book.avgEntryMc; rec.qtyRaw = book.qtyRaw;
+    rec.entryPriceUsd = rec.avgEntryPrice;
+    setRec(rec);
+    try {
+      appendPoolTick(fillPrice);
+      if (!isPoolChart() && selectedPair) upsertMarketTick(fillPrice);
+      try { setPoolChartMarkers(); } catch (e2) {}
+      lastAvgLineVal = null; lastLiqLineVal = null;
+      try { updatePriceLines(); } catch (e2) {}
+    } catch (e) { console.error('chart after open', e); }
+    syncOpenButtonLabel();
+    if (adding) {
+      poolNotify('ok', `Added to the short: borrowed ${fmtUnits(r.borrowed, sess.state.dBorrow, 2)} ${n.borrowSymbol} at ${formatPrice(fillPrice)} and sold for ${fmtUnits(r.proceeds, sess.state.dColl, 2)} ${n.collateralSymbol}.\nNew average entry ${formatPrice(book.avgEntryPrice)} (was ${formatPrice(prevBook.avgEntryPrice)}). Total short ${fmtUnits(book.qtyRaw, sess.state.dBorrow, 2)} ${n.borrowSymbol}.\nborrow tx ${r.borrowSig}\nsell tx ${r.sellSig}`);
+    } else {
+      poolNotify('ok', `Short opened: borrowed ${fmtUnits(r.borrowed, sess.state.dBorrow, 2)} ${n.borrowSymbol} at ${formatPrice(fillPrice)} and sold for ${fmtUnits(r.proceeds, sess.state.dColl, 2)} ${n.collateralSymbol}. Average entry ${formatPrice(book.avgEntryPrice)}.\nborrow tx ${r.borrowSig}\nsell tx ${r.sellSig}`);
+    }
+  });
+}
+async function poolCloseShort() {
+  if (poolCloseType === 'limit' || poolCloseType === 'stop') {
+    try { await placePoolOrder(poolCloseType === 'stop' ? 'stop-cover' : 'limit-cover'); }
+    catch (e) {
+      const msg = friendly(e);
+      poolNotify('err', msg); document.getElementById('poolMsg').dataset.error = e.parsed?.name || 'Error';
+      alert('Pool action failed:\n' + msg.slice(0, 400));
+    }
+    return;
+  }
+  return executePoolClose();
+}
+async function executePoolClose() {
+  return withBusy('closeShortBtn', 'Closing…', async () => {
+    try { if (!isActiveTradeChart()) jumpToTrackedToken(); } catch (e) {}
+    const sess = requireSigner(); await sess.load();
+    const pct = Math.min(100, Math.max(1, parseFloat(document.getElementById('closePctPool').value) || 100));
+    poolNotify('info', 'Buying back and repaying (sign)…');
+    const before = sess.state; const rec = getRec();
+    const r = await sess.closeShort({ pct });
+    const n = NETWORKS[network];
+    const exitPrice = sess.state.memeUsd || before.memeUsd;
+    if (pct >= 100) {
+      if (rec) {
+        const realized = BigInt(rec.proceeds) - BigInt(rec.buyCost || 0) - r.buyCost;
+        state.history.unshift({ symbol: (n.borrowSymbol || 'MEME') + ' (pool ' + n.label + ')', side: 'short', mint: n.borrowMint, realizedPnl: Number(realized) / 10 ** before.dColl, entryTime: rec.openedAt, entryPrice: rec.entryPriceUsd, exitPrice, exitTime: new Date().toISOString(), sigs: [r.buySig, r.closeSig].filter(Boolean) });
+        setRec(null); renderHistory();
+      }
+      recordPoolCover({ priceUsd: exitPrice, mint: n.borrowMint, pct: 100, full: true, entryTime: rec && rec.openedAt, entryPrice: rec && rec.entryPriceUsd, remainingRaw: '0' });
+      poolNotify('ok', `Short closed. Bought back ${fmtUnits(r.bought, before.dBorrow, 2)} ${n.borrowSymbol} for ${fmtUnits(r.buyCost, before.dColl, 2)} ${n.collateralSymbol}, repaid all debt, withdrew ${fmtUnits(r.withdrawn, before.dColl, 2)} ${n.collateralSymbol}.\nclose tx ${r.closeSig}`);
+    } else {
+      if (rec) { rec.buyCost = (BigInt(rec.buyCost || 0) + r.buyCost).toString(); setRec(rec); }
+      recordPoolCover({ priceUsd: exitPrice, mint: n.borrowMint, pct, full: false, remainingRaw: sess.state.debt.toString() });
+      poolNotify('ok', `Repaid ${pct}% of the debt. Collateral stays in the pool.\ntx ${r.closeSig}`);
+    }
+    try {
+      appendPoolTick(exitPrice);
+      if (!isPoolChart() && selectedPair) upsertMarketTick(exitPrice);
+      try { setPoolChartMarkers(); } catch (e2) {}
+      lastAvgLineVal = null; lastLiqLineVal = null;
+      try { updatePriceLines(); } catch (e2) {}
+    } catch (e) { console.error('chart after close', e); }
+    syncOpenButtonLabel();
+    // Drop cover/stop orders if the short is fully closed.
+    if (pct >= 100) {
+      const rest = getPoolOrders().map(o => {
+        if ((o.kind === 'limit-cover' || o.kind === 'stop-cover') && (o.status === 'pending' || o.status === 'error') && !o.inflight) {
+          return { ...o, status: 'cancelled', cancelledAt: new Date().toISOString(), lastError: 'Position closed' };
+        }
+        return o;
+      });
+      setPoolOrders(rest); renderPoolOrders();
+    }
+  });
+}
+async function poolFaucet() {
+  await withBusy('faucetBtn', 'Funding…', async () => {
+    const sess = requireSigner();
+    const r = await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/faucet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner: sess.a.owner.toString() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error('Faucet: ' + (j.error || r.status));
+    poolNotify('ok', `Test faucet sent ${j.usdc} test USDC (devnet). Devnet SOL for fees comes from faucet.solana.com, or ask the operator.`);
+  });
+}
+async function poolSetTestPrice(usd) {
+  const v = usd !== undefined ? Number(usd) : Number(document.getElementById('testPriceUsd').value);
+  await withBusy('testPriceSetBtn', 'Setting…', async () => {
+    if (!(v > 0) || !Number.isFinite(v) || v > 1e6) throw Error('Enter a USD price above 0');
+    const r = await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/test/price', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usd: v }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error('Test price: ' + (j.error || r.status));
+    document.getElementById('testPriceUsd').value = String(j.usd ?? v);
+    try { await refreshTrack(); } catch (e) {}
+    const feed = (currentTrack && currentTrack.mint) ? (' Live feed paused — the pool is in manual override on ' + (currentTrack.symbol || 'this token') + '.') : '';
+    poolNotify('ok', 'Pool oracle set to ' + formatPrice(j.usd ?? v) + '.' + feed + ' ' + (poolState && poolState.oracleMode === 'pyth' ? 'Your next trade posts it as a Pyth update.' : 'Posted to the devnet pool.'));
+    syncTrackUi();
+    await new Promise(res => setTimeout(res, 200)); // devnet: the price is already confirmed
+  });
+}
+async function poolSetTestPriceRel(mult) {
+  const cur = (poolState && poolState.memeUsd) || Number((document.getElementById('testPriceUsd') || {}).value) || 0.01;
+  return poolSetTestPrice(cur * Number(mult));
+}
+async function resumeLiveFeed() {
+  try {
+    const r = await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/test/track-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'live' }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error(j.error || 'Could not resume the live feed');
+    currentTrack = j;
+    syncTrackUi();
+    poolNotify('ok', 'Resumed the live price feed for ' + (j.symbol || 'the tracked token') + '.');
+  } catch (e) {
+    poolNotify('err', friendly(e));
+  }
+}
+// Order panel "Sell / Short" (Live mode on a test network): short `sizeUsd` worth of the pool's meme token.
+async function poolShortFromOrder(sizeUsd) {
+  if (!poolState) await poolRefresh(true);
+  const s = poolState; if (!s) { alert('Pool not available on ' + NETWORKS[network].label); return; }
+  const ltv = Math.round(parseFloat(document.getElementById('shortLtv').value) * 100) || 5000;
+  const coll = toUnits((sizeUsd / (ltv / 10000)).toFixed(s.dColl), s.dColl);
+  document.getElementById('shortCollateral').value = fmtUnits(coll, s.dColl).replace(/,/g, '');
+  await poolOpenShort(coll);
+}
+
+// ===================== Pool chart (entry/exit, market cap, live 2s refresh) + limit/stop orders =====================
+const POOL_CHART_INTERVAL_MS = 4000;
+let currentTrack = null;
+// devnet: the pool price follows the live token's % moves from an anchor, so market candles are drawn scaled by k = anchorPool / anchorLive
+function devScaleK() { const t = currentTrack; return (t && t.mint && t.mint === selectedMint && t.devnetMapped && t.scaleK > 0) ? t.scaleK : 1; }
+function renderDevTrackBanner() {
+  const el = document.getElementById('devTrackBanner'); if (!el) return;
+  const t = currentTrack, usd = poolState && poolState.memeUsd;
+  if (!t || !t.mint) { el.innerHTML = '<strong>Test MEME is on a manual price</strong> (' + (usd ? formatPrice(usd) : '…') + '). Tap a coin in <strong>Gainers</strong> or Search and the test MEME will follow that coin’s live price moves (possible only while you have no open short).'; return; }
+  const sym = escapeHtml(t.symbol || 'token');
+  if (t.mode === 'manual') { el.innerHTML = '<strong>Manual price</strong> — live tracking of ' + sym + ' is paused (you pressed Set / Drop / Pump). Tap <strong>Resume live feed</strong> to follow ' + sym + ' again, starting from the current pool price.' + (t.openPositions > 0 ? ' 🔒 A short is open, so the pool can’t switch to another coin.' : ''); return; }
+  const chg = Number(t.changePct); const parts = ['<strong>Test MEME tracks ' + sym + ' live price (devnet)</strong>'];
+  parts.push(sym + ' now ' + formatPrice(Number(t.marketUsd)) + (Number.isFinite(chg) ? ' (' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '% since tracking started)' : '') + ' → test MEME ' + (usd ? formatPrice(usd) : '…'));
+  if (t.feedStale) parts.push('<span style="color:var(--amber)">⚠ live feed is stale — holding the last price</span>');
+  if (t.holdReason) parts.push('<span style="color:var(--amber)">⚠ ' + escapeHtml(t.holdReason) + '</span>');
+  if (t.catchingUp) parts.push('catching up to a big move (smoothed, up to ±5% per update)');
+  if (t.limited) parts.push('price limit reached ($0.0001–$1)');
+  if (t.openPositions > 0) parts.push('🔒 locked while a short is open — close it to pick another coin');
+  el.innerHTML = parts.join(' · ');
+}
+let poolOpenType = 'market', poolCloseType = 'market';
+let poolOpenTrigger = 'price', poolCloseTrigger = 'price';
+let poolChartFitted = false, poolChartReady = false, mcSeries = null, mcAxisOn = false;
+let chartTicks = 0, lastTickAt = 0, lastChartPrice = 0, lastChartMc = 0, lastSupply = 0;
+let poolOrderChecking = false;
+const _loadCandlesOrig = typeof loadCandles === 'function' ? loadCandles : null;
+const _updateMarkersOrig = typeof updateMarkers === 'function' ? updateMarkers : null;
+const POOL_CHART_IDS = ['openShortBtn', 'closeShortBtn', 'faucetBtn', 'shortCollateral', 'shortLtv', 'closePctPool', 'poolSigner',
+  'openTrigger', 'closeTrigger', 'openMktBtn', 'openLmtBtn', 'closeMktBtn', 'closeLmtBtn', 'closeStopBtn',
+  'openTrigPriceBtn', 'openTrigMcBtn', 'closeTrigPriceBtn', 'closeTrigMcBtn'];
+
+
+function startPoolClock() {
+  if (poolTimer) clearInterval(poolTimer);
+  if (typeof poolBeatTimer !== 'undefined' && poolBeatTimer) clearInterval(poolBeatTimer);
+  poolTimer = setInterval(() => poolRefresh(false), POOL_CHART_INTERVAL_MS);
+  poolBeatTimer = setInterval(() => updateLiveHeartbeat(), 1000);
+  if (!window.__poolClockVisBound) {
+    window.__poolClockVisBound = true;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) poolRefresh(true); });
+  }
+}
+let poolBeatTimer = null;
+// ---- devnet copy additions ----
+async function connectPhantomDevnet() {
+  await connectWallet();
+  if (wallet) { document.getElementById('poolSigner').value = 'phantom'; document.getElementById('poolConnectBtn').textContent = 'Phantom: ' + wallet.toString().slice(0, 4) + '…' + wallet.toString().slice(-4); await poolRefresh(true); }
+}
+(function bindPhantom() {
+  const p = window.phantom?.solana || window.solana;
+  if (!p?.isPhantom) return;
+  p.connect({ onlyIfTrusted: true }).then(r => { wallet = r.publicKey; document.getElementById('poolConnectBtn').textContent = 'Phantom: ' + wallet.toString().slice(0, 4) + '…' + wallet.toString().slice(-4); if (typeof poolRefresh === 'function') poolRefresh(true); }).catch(() => {});
+  const reset = () => { wallet = null; document.getElementById('poolConnectBtn').textContent = 'Connect Phantom'; try { poolSess = null; poolRefresh(true); } catch (e) {} };
+  p.on && p.on('disconnect', reset);
+  p.on && p.on('accountChanged', pk => { if (pk) { wallet = pk; poolSess = null; document.getElementById('poolConnectBtn').textContent = 'Phantom: ' + pk.toString().slice(0, 4) + '…' + pk.toString().slice(-4); poolRefresh(true); } else reset(); });
+})();
+function updateLiveHeartbeat(kind) {
+  const el = document.getElementById('chartLive');
+  const tx = document.getElementById('chartLiveText');
+  if (!el || !tx) return;
+  if (kind === 'off') { el.className = 'chart-live stale'; tx.textContent = 'Off'; el.dataset.status = 'off'; return; }
+  const now = Date.now();
+  const age = lastTickAt ? Math.max(0, Math.round((now - lastTickAt) / 1000)) : null;
+  let status = kind || el.dataset.status || 'live';
+  if (!kind) {
+    if (lastRefreshError && poolRefreshFails) status = 'err';
+    else if (age != null && age > 6) status = 'stale';
+    else status = 'live';
+  }
+  el.dataset.status = status;
+  el.dataset.updated = lastTickAt ? String(lastTickAt) : '';
+  el.dataset.ticks = String(chartTicks);
+  el.dataset.age = age == null ? '' : String(age);
+  el.dataset.price = String(lastChartPrice || '');
+  el.className = 'chart-live' + (status === 'live' ? '' : (status === 'err' ? ' err' : ' stale'));
+  if (status === 'err') tx.textContent = 'Retrying' + (age != null ? ' · ' + age + 's ago' : '');
+  else if (status === 'stale') tx.textContent = 'Waiting' + (age != null ? ' · ' + age + 's ago' : '');
+  else tx.textContent = 'LIVE' + (age == null ? '' : (age <= 1 ? ' · just now' : ' · ' + age + 's ago'));
+}
+async function tickPriceFallback() {
+  const url = servicesUrl().replace(/\/$/, '') + '/test/price';
+  const r = await tunnelFetch(url, { cache: 'no-store' });
+  if (!r.ok) return;
+  const j = await r.json();
+  const usd = Number(j.usd);
+  if (!(usd > 0)) return;
+  lastChartPrice = usd;
+  lastChartMc = marketCapUsd(usd);
+  appendPoolTick(usd);
+  if (isPoolChart()) { renderPoolCandles(false); updatePoolChartHeader(); }
+}
+function noteNewPoolIfChanged() {
+  const n = NETWORKS[network]; if (!n || !n.pool || network === 'mainnet') return;
+  const key = 'mtp_lastPool_' + network;
+  const prev = safeStorage.getItem(key);
+  if (prev && prev !== n.pool) {
+    poolNotify('info', 'New test pool ' + n.pool.slice(0, 4) + '…' + n.pool.slice(-4) + ' is live. Earlier test history stays with the old pool. Tap Get test SOL + USDC to fund this wallet on the new pool.');
+  }
+  safeStorage.setItem(key, n.pool);
+}
+// After a FULL liquidation (position has no debt and no collateral left) the local book and P&L record
+// still said "open", so the next new short was averaged with the liquidated one. Close them out first:
+// the liquidated short goes to history as a loss (proceeds - buybacks - seized collateral).
+function finalizeLiquidatedShort(s) {
+  if (!s || !s.position || s.debtShares > 0n || s.collateral > 0n) return;
+  const book = getBook(), rec = getRec(), n = NETWORKS[network];
+  if (rec) {
+    const seized = BigInt(rec.collateral || '0');
+    const realized = BigInt(rec.proceeds || '0') - BigInt(rec.buyCost || '0') - seized;
+    state.history.unshift({ symbol: (n.borrowSymbol || 'MEME') + ' (pool ' + n.label + ', liquidated)', side: 'short', mint: n.borrowMint, realizedPnl: Number(realized) / 10 ** s.dColl,
+      entryTime: rec.openedAt, entryPrice: rec.entryPriceUsd, exitPrice: s.memeUsd, exitTime: new Date().toISOString(), liquidated: true, sigs: [] });
+    setRec(null); try { renderHistory(); } catch (e) {}
+  }
+  if (book.open) {
+    book.open = false; book.qtyRaw = '0';
+    if (book.fills && book.fills.length) book.closedFills = (book.closedFills || []).concat(book.fills);
+    book.fills = []; setBook(book);
+  }
+}
+function hasOpenShort() {
+  const s = poolState;
+  return !!(s && s.position && s.debtShares > 0n);
+}
+function syncOpenButtonLabel() {
+  const btn = document.getElementById('openShortBtn'); if (!btn || poolBusy) return;
+  const add = hasOpenShort();
+  if (poolOpenType === 'limit') btn.textContent = add ? 'Place Limit Add' : 'Place Limit Short';
+  else btn.textContent = add ? 'Add to Short' : 'Open Short';
+}
+
+function bookStore() { state.poolBooks = state.poolBooks || {}; return state.poolBooks; }
+function getBook() { return bookStore()[recKey()] || { open: false, qtyRaw: '0', avgEntryPrice: 0, avgEntryMc: 0, fills: [] }; }
+function setBook(b) { bookStore()[recKey()] = b; saveState(); }
+
+function formatMc(n) {
+  if (!n && n !== 0) return '—';
+  const sign = n < 0 ? '-' : '';
+  n = Math.abs(n);
+  if (n >= 1e9) return sign + '$' + (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return sign + '$' + (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return sign + '$' + (n / 1e3).toFixed(1) + 'K';
+  return sign + '$' + n.toFixed(2);
+}
+function circulatingSupply() {
+  const s = poolState;
+  if (!s || !s.borrowMint) return 0;
+  return Number(s.borrowMint.supply) / 10 ** s.dBorrow;
+}
+function tokenCirculatingSupply() {
+  const t = currentTrack;
+  if (t && Number(t.supply) > 0 && (isActiveTradeChart() || (t.mint && selectedMint === t.mint))) return Number(t.supply);
+  if (selectedPair && !isPoolChart()) {
+    const px = Number(selectedPair.priceUsd);
+    const mc = Number(selectedPair.marketCap || selectedPair.fdv || 0);
+    if (px > 0 && mc > 0) return mc / px;
+  }
+  return circulatingSupply();
+}
+function marketCapUsd(priceUsd) { return (Number(priceUsd) || 0) * tokenCirculatingSupply(); }
+function isPoolChart() {
+  const n = NETWORKS[network];
+  if (!n || !selectedPair) return false;
+  if (String(selectedPair.pairAddress || '').startsWith('pool:')) return true;
+  return !!(n.borrowMint && selectedMint === n.borrowMint);
+}
+function isActiveTradeChart() {
+  const t = currentTrack;
+  if (t && t.mint && selectedMint) return selectedMint === t.mint;
+  return isPoolChart();
+}
+function trackServicesUrl() { return servicesUrl().replace(/\/$/, '') + '/test/track-token'; }
+function syncTrackUi() {
+  try { renderDevTrackBanner(); } catch (e) {}
+  syncPoolChartButton();
+  updateEngineNote();
+  updateSyncBannerFromState();
+  const inp = document.getElementById('testPriceUsd');
+  if (inp && currentTrack && currentTrack.priceUsd) inp.value = String(currentTrack.oracleUsd || currentTrack.priceUsd);
+}
+function updateSyncBannerFromState() {
+  const el = document.getElementById('chartSyncBanner');
+  if (!el) return;
+  const t = currentTrack;
+  if (!t || !t.mint || t.synced || t.mode === 'manual') { if (!el.dataset.locked) el.classList.add('hidden'); return; }
+  const target = Number(t.targetUsd || t.priceUsd);
+  const usd = (poolState && poolState.memeUsd) || Number(t.oracleUsd) || 0;
+  el.classList.remove('hidden');
+  el.textContent = 'Syncing pool to ' + formatPrice(target) + (usd ? (' (now ' + formatPrice(usd) + ')') : '') + '…';
+}
+function showSyncBanner(target, usd) {
+  const el = document.getElementById('chartSyncBanner');
+  if (!el) return;
+  el.dataset.locked = '1';
+  el.classList.remove('hidden');
+  el.textContent = 'Syncing pool to ' + formatPrice(target) + (usd ? (' (now ' + formatPrice(usd) + ')') : '') + '… Open Short waits until the fill price matches.';
+}
+function hideSyncBanner() {
+  const el = document.getElementById('chartSyncBanner');
+  if (!el) return;
+  delete el.dataset.locked;
+  el.classList.add('hidden');
+  el.textContent = '';
+}
+function showTrackBlock(st) {
+  const el = document.getElementById('chartTrackWarn');
+  if (!el) return;
+  const src = (st && st.tracked) ? st.tracked : (st || currentTrack || {});
+  const sym = src.symbol || 'the current token';
+  const view = (selectedPair && selectedPair.baseToken && (selectedPair.baseToken.symbol || selectedPair.baseToken.name)) || 'this token';
+  el.classList.remove('hidden');
+  el.innerHTML = 'You have an open short on <strong>' + escapeHtml(sym) + '</strong>. Browsing ' + escapeHtml(view) + ' will not move the pool price (that could liquidate the open short). Close the ' + escapeHtml(sym) + ' short first, then switch. <button type="button" class="secondary" id="jumpTrackedBtn" style="padding:0.15rem 0.4rem;font-size:0.68rem;">Jump back to ' + escapeHtml(sym) + '</button>';
+  const btn = document.getElementById('jumpTrackedBtn');
+  if (btn) btn.onclick = function() { jumpToTrackedToken(); };
+}
+function hideTrackBlock() {
+  const el = document.getElementById('chartTrackWarn');
+  if (el) { el.classList.add('hidden'); el.innerHTML = ''; }
+}
+async function refreshTrack() {
+  try {
+    const r = await tunnelFetch(trackServicesUrl(), { cache: 'no-store' });
+    if (!r.ok) return currentTrack;
+    currentTrack = await r.json();
+    syncTrackUi();
+    try { if (currentTrack.mint && currentTrack.mint === selectedMint && currentTrack.devnetMapped && Math.abs(devScaleK() / (window.__kUsed || 1) - 1) > 1e-9 && candleSeries) loadCandles(); } catch (e) {}
+    try { if (currentTrack.mint && currentTrack.devnetMapped && !window.__devJumped && isPoolChart()) { window.__devJumped = true; jumpToTrackedToken(); } } catch (e) {} // first load: show the tracked coin's chart, not the bare pool chart
+    return currentTrack;
+  } catch (e) { return currentTrack; }
+}
+async function postTrackToken(pair, extra) {
+  const mint = pair && pair.baseToken && pair.baseToken.address;
+  const symbol = (pair && pair.baseToken && (pair.baseToken.symbol || pair.baseToken.name)) || 'TOKEN';
+  const priceUsd = Number(pair && pair.priceUsd);
+  const marketCap = Number((pair && (pair.marketCap || pair.fdv)) || 0);
+  const body = Object.assign({
+    mint, symbol,
+    name: (pair && pair.baseToken && pair.baseToken.name) || symbol,
+    pairAddress: (pair && pair.pairAddress) || null,
+    priceUsd, marketCap,
+    supply: (priceUsd > 0 && marketCap > 0) ? (marketCap / priceUsd) : 0,
+    mode: 'live',
+  }, extra || {});
+  const r = await tunnelFetch(trackServicesUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 409 && (j.code === 'open-short' || /open short/i.test(j.error || ''))) {
+    currentTrack = j.tracked ? Object.assign({}, currentTrack || {}, j.tracked, { openPositions: j.openPositions }) : currentTrack;
+    showTrackBlock(j);
+    const err = Error(j.error || ('Close your open ' + ((j.tracked && j.tracked.symbol) || 'token') + ' short first.'));
+    err.code = 'open-short';
+    throw err;
+  }
+  if (!r.ok) throw Error(j.error || ('track-token ' + r.status));
+  currentTrack = j;
+  hideTrackBlock();
+  syncTrackUi();
+  return j;
+}
+function jumpToTrackedToken() {
+  hideTrackBlock();
+  const t = currentTrack;
+  if (!t || !t.mint) { if (poolState) selectPoolChartRaw(true); return; }
+  const pair = {
+    baseToken: { address: t.mint, symbol: t.symbol || 'TOKEN', name: t.name || t.symbol || 'TOKEN' },
+    pairAddress: t.pairAddress || null,
+    priceUsd: Number((poolState && poolState.memeUsd) || t.targetUsd || t.priceUsd || 0),
+    marketCap: Number(t.marketCap || 0),
+    liquidity: { usd: 0 }, volume: { h24: 0 }, priceChange: { h24: 0 },
+  };
+  beginMarketChart(pair);
+  if (typeof window.__selectPairOrig === 'function') return window.__selectPairOrig(pair);
+  selectedMint = t.mint;
+  selectedPair = pair;
+  if (typeof loadCandles === 'function') loadCandles();
+}
+async function maybeTrackSelectedToken(pair) {
+  const mint = pair && pair.baseToken && pair.baseToken.address;
+  if (!mint) return;
+  const st = await refreshTrack();
+  const blocked = hasOpenShort() || (st && st.openPositions > 0);
+  const current = st && st.mint;
+  if (blocked && current && current !== mint) { showTrackBlock(st); return; }
+  if (blocked && !current) {
+    showTrackBlock({ symbol: (NETWORKS[network] && NETWORKS[network].borrowSymbol) || 'MEME', mint: null });
+    return;
+  }
+  if (current === mint && st && st.mode) { hideTrackBlock(); return; }
+  try {
+    await postTrackToken(pair);
+    try { await loadCandles(); } catch (e) {} // reload the chart scaled to the test MEME price
+  } catch (e) {
+    if (e.code === 'open-short') return;
+    console.error('maybeTrackSelectedToken', e);
+  }
+}
+async function waitForOracleSync(timeoutMs) {
+  timeoutMs = timeoutMs || 25000;
+  const st0 = await refreshTrack();
+  if (!st0 || !st0.mint || st0.synced) { hideSyncBanner(); return; }
+  const target0 = Number(st0.targetUsd || st0.priceUsd);
+  showSyncBanner(target0, st0.oracleUsd || (poolState && poolState.memeUsd));
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try { await poolRefresh(true); } catch (e) {}
+    const st = await refreshTrack();
+    const usd = poolState && Number(poolState.memeUsd);
+    const tgt = Number((st && (st.targetUsd || st.priceUsd)) || target0);
+    showSyncBanner(tgt, usd);
+    if (st && st.synced) { hideSyncBanner(); return usd; }
+    if (usd > 0 && tgt > 0 && Math.abs(usd - tgt) / Math.max(usd, tgt) < 0.01) { hideSyncBanner(); return usd; }
+    await new Promise(r => setTimeout(r, 400));
+  }
+  hideSyncBanner();
+  throw Error('Still syncing the pool to ' + formatPrice(target0) + '. Wait a moment and try again.');
+}
+async function ensureTradeAllowed() {
+  const st = await refreshTrack();
+  const viewMint = selectedPair && selectedPair.baseToken && selectedPair.baseToken.address;
+  const n = NETWORKS[network] || {};
+  const viewingPool = isPoolChart();
+  const openCount = (st && st.openPositions) || 0;
+  const trackedMint = st && st.mint;
+  const viewSym = (selectedPair && selectedPair.baseToken && (selectedPair.baseToken.symbol || selectedPair.baseToken.name)) || 'this token';
+  if ((hasOpenShort() || openCount > 0) && viewMint && trackedMint && viewMint !== trackedMint && !viewingPool) {
+    showTrackBlock(st);
+    throw Error('Close your open ' + (st.symbol || 'token') + ' short before opening a short on ' + viewSym + '.');
+  }
+  if ((hasOpenShort() || openCount > 0) && viewMint && !trackedMint && !viewingPool && viewMint !== n.borrowMint) {
+    showTrackBlock({ symbol: n.borrowSymbol || 'MEME', mint: n.borrowMint });
+    throw Error('Close your open ' + (n.borrowSymbol || 'MEME') + ' short before opening a short on a different token.');
+  }
+  if (!hasOpenShort() && openCount === 0 && viewMint && !viewingPool && viewMint !== n.borrowMint) {
+    if (!trackedMint || trackedMint !== viewMint) await postTrackToken(selectedPair);
+  }
+  await waitForOracleSync();
+}
+let lastChartFollowNoteAt = 0;
+function noteChartFollowsPool(otherSymbol) {
+  const now = Date.now();
+  if (now - lastChartFollowNoteAt < 8000) return;
+  lastChartFollowNoteAt = now;
+  const n = NETWORKS[network] || {};
+  const sym = n.borrowSymbol || 'MEME';
+  const extra = otherSymbol ? (' not ' + otherSymbol + "'s live market price") : '';
+  poolNotify('info', 'This pool short fills at the test ' + sym + ' oracle' + extra + '. The chart is switching to Test Pool MEME so the price you trade is the price you see.');
+}
+function syncPoolChartButton() {
+  const btn = document.getElementById('showPoolChartBtn');
+  if (!btn) return;
+  const t = currentTrack;
+  if (t && t.mint) {
+    const sym = t.symbol || 'TOKEN';
+    btn.textContent = 'Pool: ' + sym;
+    btn.classList.toggle('active-tf', isActiveTradeChart());
+    btn.title = isActiveTradeChart()
+      ? ('Showing the live ' + sym + ' chart the pool is tracking')
+      : ('Switch the chart back to ' + sym + ' (the token the pool is tracking)');
+  } else {
+    btn.textContent = 'Test Pool MEME';
+    btn.classList.toggle('active-tf', isPoolChart());
+    btn.title = isPoolChart() ? 'Showing the test MEME pool oracle' : 'Switch the chart back to the test MEME pool oracle';
+  }
+  const resume = document.getElementById('resumeLiveFeedBtn');
+  if (resume) resume.classList.toggle('hidden', !(t && t.mint && t.mode === 'manual'));
+}
+function updateEngineNote() {
+  const el = document.getElementById('chartEngineNote'); if (!el) return;
+  const t = currentTrack;
+  const tradeNote = document.getElementById('poolTradeNote');
+  if (t && t.mint) {
+    const sym = t.symbol || 'token';
+    const feed = t.mode === 'manual' ? 'Manual price (Set/Drop/Pump paused tracking) — tap Resume live feed to follow the coin again.' : 'The test MEME pool price follows this coin’s live % moves (devnet; posted every few seconds when it moves).';
+    if (isActiveTradeChart()) {
+      el.textContent = 'Test MEME tracks ' + sym + ' live price (devnet) · candles are ' + sym + ' history scaled to the test MEME price so your entries and P&L line up. ' + feed + ' Red ↓ entry / add · green ↑ cover. Gold dashed = average entry · pink dashed = liquidation.';
+    } else {
+      const view = (selectedPair && selectedPair.baseToken && (selectedPair.baseToken.symbol || selectedPair.baseToken.name)) || 'this token';
+      el.textContent = 'Live market chart for ' + view + ', refreshed every 2s. The test pool is still tracking ' + sym + ' — tap Pool: ' + sym + ' to return. ' + (hasOpenShort() || (t.openPositions > 0) ? 'An open short is on ' + sym + '; the oracle will not switch until that short is closed.' : 'Close any open short (or stay flat) before switching the pool to another token.');
+    }
+    if (tradeNote) tradeNote.innerHTML = 'Test MEME tracks <strong>' + sym + '</strong> live % moves (devnet; your P&L follows it)' + (t.mode === 'manual' ? ' (manual override)' : '') + '.';
+  } else if (isPoolChart()) {
+    el.textContent = 'Live TradingView chart · test MEME pool oracle, refreshed every 2s. Red ↓ entry / add · green ↑ cover. Dashed line = average entry. Click a token in Search or Gainers to sync the pool to that token’s live price (when you have no open short).';
+    if (tradeNote) tradeNote.innerHTML = 'Click a token in Search or Gainers to trade it at its live price. With no token selected, shorts fill at the test MEME oracle.';
+  } else {
+    const sym = (selectedPair && selectedPair.baseToken && (selectedPair.baseToken.symbol || selectedPair.baseToken.name)) || 'this token';
+    const blocked = hasOpenShort() || (currentTrack && currentTrack.openPositions > 0);
+    if (blocked) {
+      el.textContent = 'Live market chart for ' + sym + ', refreshed every 2s. An open short is already on the test MEME oracle — the pool will not switch until that short is closed. Use Jump back to MEME.';
+      if (tradeNote) tradeNote.innerHTML = 'Close the open test MEME short before the pool can follow <strong>' + sym + '</strong>.';
+    } else {
+      el.textContent = 'Live market chart for ' + sym + ', refreshed every 2s. Syncing the pool to this token, or tap Test Pool MEME to view the untracked test oracle.';
+      if (tradeNote) tradeNote.innerHTML = 'Pool shorts will sync to <strong>' + sym + '</strong> and fill at its live price (when no short is already open on another token).';
+    }
+  }
+}
+function clearPoolPriceLines() {
+  try { if (avgEntryLine && candleSeries) { candleSeries.removePriceLine(avgEntryLine); avgEntryLine = null; } } catch (e) {}
+  try { if (liqPriceLine && candleSeries) { candleSeries.removePriceLine(liqPriceLine); liqPriceLine = null; } } catch (e) {}
+  lastAvgLineVal = null; lastLiqLineVal = null;
+}
+function beginMarketChart(pair) {
+  try { clearPoolPriceLines(); } catch (e) {}
+  poolChartReady = false;
+  if (tfSeconds(currentTimeframe) < 60) {
+    currentTimeframe = '1m';
+    document.querySelectorAll('.chart-toolbar button[data-tf]').forEach(b => b.classList.toggle('active-tf', b.dataset.tf === '1m'));
+  }
+  if (pair && pair.priceUsd) applyMarketPriceFormat(Number(pair.priceUsd));
+  syncPoolChartButton();
+  updateEngineNote();
+}
+function applyMarketPriceFormat(price) {
+  if (!candleSeries) return;
+  const p = Number(price) || 0;
+  let precision = 4, minMove = 0.0001;
+  if (p > 0 && p < 0.000001) { precision = 10; minMove = 1e-10; }
+  else if (p < 0.01) { precision = 8; minMove = 0.00000001; }
+  else if (p < 1) { precision = 6; minMove = 0.000001; }
+  try { candleSeries.applyOptions({ priceFormat: { type: 'price', precision: precision, minMove: minMove } }); } catch (e) {}
+}
+async function fetchMarketPrice(mint) {
+  if (!mint || typeof API_TOKENS === 'undefined') return 0;
+  try {
+    const r = await fetch(API_TOKENS + mint, { cache: 'no-store' });
+    if (!r.ok) return 0;
+    const data = await r.json();
+    const pairs = Array.isArray(data) ? data : (data.pairs || []);
+    const p = pairs.find(x => x && x.priceUsd && (x.chainId === 'solana' || !x.chainId)) || pairs[0];
+    if (!p || !(Number(p.priceUsd) > 0)) return 0;
+    if (selectedPair) {
+      selectedPair.priceUsd = Number(p.priceUsd);
+      if (p.marketCap || p.fdv) selectedPair.marketCap = Number(p.marketCap || p.fdv || 0);
+      if (p.fdv && !selectedPair.fdv) selectedPair.fdv = Number(p.fdv);
+      if (p.priceChange) selectedPair.priceChange = p.priceChange;
+      if (p.liquidity) selectedPair.liquidity = p.liquidity;
+      if (p.volume) selectedPair.volume = p.volume;
+    }
+    return Number(p.priceUsd);
+  } catch (e) { return 0; }
+}
+function upsertMarketTick(price) {
+  if (!(price > 0) || !candleSeries) return;
+  const key = (selectedMint || '') + '|' + (currentTimeframe || '1m');
+  const arr = ((typeof candleCache !== 'undefined' && candleCache[key]) || []).slice();
+  const step = Math.max(60, tfSeconds(currentTimeframe) || 60);
+  const t = Math.floor(Date.now() / 1000 / step) * step;
+  if (arr.length) {
+    const last = arr[arr.length - 1];
+    if (last.time === t) {
+      last.high = Math.max(last.high, price);
+      last.low = Math.min(last.low, price);
+      last.close = price;
+    } else if (t > last.time) {
+      arr.push({ time: t, open: last.close, high: Math.max(last.close, price), low: Math.min(last.close, price), close: price });
+    } else {
+      return;
+    }
+  } else {
+    arr.push({ time: t, open: price, high: price, low: price, close: price });
+  }
+  if (typeof candleCache !== 'undefined') candleCache[key] = arr;
+  const last = arr[arr.length - 1];
+  try { candleSeries.update(last); } catch (e) { try { candleSeries.setData(arr); } catch (e2) {} }
+  try { updatePoolIndicators(arr); } catch (e) {}
+}
+function updateMarketHeader(pair) {
+  if (!pair) return;
+  const sym = (pair.baseToken && (pair.baseToken.symbol || pair.baseToken.name)) || 'Token';
+  const title = document.getElementById('chartTitle');
+  if (title) title.textContent = sym + ' / USD';
+  const priceEl = document.getElementById('chartPrice');
+  if (priceEl) {
+    priceEl.textContent = formatPrice(Number(pair.priceUsd));
+    priceEl.className = (pair.priceChange && pair.priceChange.h24 || 0) >= 0 ? 'pos' : 'neg';
+  }
+  const mcEl = document.getElementById('chartMc');
+  const mc = Number(pair.marketCap || pair.fdv || 0);
+  if (mcEl) { mcEl.textContent = mc ? ('MC ' + formatMc(mc)) : ''; mcEl.dataset.mc = String(mc); mcEl.dataset.price = String(pair.priceUsd || ''); }
+  try { if (typeof updateChartPanel === 'function') updateChartPanel(pair); } catch (e) {}
+  if (title) title.textContent = sym + ' / USD';
+  updateEngineNote();
+  syncPoolChartButton();
+}
+async function tickMarketChart() {
+  if (isPoolChart() || !selectedMint || !selectedPair) return;
+  try {
+    const manual = currentTrack && currentTrack.mint && currentTrack.devnetMapped && isActiveTradeChart(); // devnet: ticks come from the pool price (scaled space)
+    let usd = 0;
+    if (manual && poolState && poolState.memeUsd > 0) usd = Number(poolState.memeUsd);
+    else usd = await fetchMarketPrice(selectedMint);
+    if (usd > 0) {
+      selectedPair.priceUsd = usd;
+      if (manual) { selectedPair.marketCap = marketCapUsd(usd); applyMarketPriceFormat(usd); }
+      upsertMarketTick(usd);
+    }
+    updateMarketHeader(selectedPair);
+    if (isActiveTradeChart()) {
+      try { setPoolChartMarkers(); } catch (e) {}
+      try { updatePriceLines(); } catch (e) {}
+    }
+  } catch (e) { console.error('tickMarketChart', e); }
+  chartTicks += 1;
+  lastTickAt = Date.now();
+  updateLiveHeartbeat('live');
+  syncPoolChartButton();
+}
+function liveFillPriceUsd(sess, result) {
+  // Prefer the oracle used for the trade (session, then the live chart/header).
+  const fromSess = sess && sess.state && Number(sess.state.memeUsd);
+  if (fromSess > 0 && Number.isFinite(fromSess)) return fromSess;
+  const fromPool = poolState && Number(poolState.memeUsd);
+  if (fromPool > 0 && Number.isFinite(fromPool)) return fromPool;
+  if (isPoolChart()) {
+    const fromChart = Number(lastChartPrice);
+    if (fromChart > 0 && Number.isFinite(fromChart)) return fromChart;
+  }
+  // Last resort: actual desk fill (proceeds / borrowed), same decimals cancel out.
+  if (result && result.borrowed && result.proceeds && BigInt(result.borrowed) > 0n) {
+    const px = Number(result.proceeds) / Number(result.borrowed);
+    if (px > 0 && Number.isFinite(px)) return px;
+  }
+  return 0.01;
+}
+function tfSeconds(tf) {
+  return ({ '5s': 5, '15s': 15, '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 })[tf] || 60;
+}
+function candleKey() { const n = NETWORKS[network]; return (n && n.pool) ? (network + ':' + n.pool + ':5s') : network + ':5s'; }
+function getMinuteCandles() { // 5-second base candles (name kept for existing call sites)
+  state.poolCandles = state.poolCandles || {};
+  return state.poolCandles[candleKey()] || [];
+}
+function setMinuteCandles(arr) {
+  state.poolCandles = state.poolCandles || {};
+  state.poolCandles[candleKey()] = arr;
+  saveState();
+}
+function upsertMinute(ts, price) {
+  const bt = Math.floor(Number(ts) / 5) * 5;
+  const arr = getMinuteCandles().slice();
+  const i = arr.findIndex(c => c.time === bt);
+  if (i >= 0) {
+    arr[i].high = Math.max(arr[i].high, price);
+    arr[i].low = Math.min(arr[i].low, price);
+    arr[i].close = price;
+  } else {
+    const candle = { time: bt, open: price, high: price, low: price, close: price };
+    let ins = arr.findIndex(c => c.time > bt);
+    if (ins < 0) {
+      if (arr.length) candle.open = arr[arr.length - 1].close;
+      arr.push(candle);
+    } else {
+      if (ins > 0) candle.open = arr[ins - 1].close;
+      arr.splice(ins, 0, candle);
+    }
+    if (arr.length > 10080) arr.splice(0, arr.length - 10080);
+  }
+  state.poolCandles = state.poolCandles || {};
+  state.poolCandles[candleKey()] = arr;
+  if (chartTicks && chartTicks % 15 === 0) saveState();
+  return arr;
+}
+function aggregateMinutes(minutes, tf) {
+  const s = tfSeconds(tf);
+  const src = (minutes || []).filter(c => c && c.time > 0 && c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0)
+    .slice().sort((a, b) => a.time - b.time);
+  if (s <= 5) return src.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+  const out = [];
+  for (const c of src) {
+    const t = Math.floor(c.time / s) * s;
+    const last = out[out.length - 1];
+    if (!last || last.time !== t) out.push({ time: t, open: c.open, high: c.high, low: c.low, close: c.close });
+    else { last.high = Math.max(last.high, c.high); last.low = Math.min(last.low, c.low); last.close = c.close; }
+  }
+  return out;
+}
+function appendPoolTick(price, ts) {
+  if (!(price > 0) || !Number.isFinite(price)) return;
+  const t = ts !== undefined ? ts : Math.floor(Date.now() / 1000);
+  upsertMinute(t, price);
+}
+function visiblePoolCandles() { return aggregateMinutes(getMinuteCandles(), currentTimeframe || '15s'); }
+
+function tradeStore() { state.poolTrades = state.poolTrades || {}; return state.poolTrades; }
+function getPoolTrades() { return (tradeStore()[recKey()] || []).slice(); }
+function setPoolTrades(arr) { tradeStore()[recKey()] = arr; saveState(); }
+function recordPoolEntry(opts) {
+  const trades = getPoolTrades();
+  const price = opts.priceUsd, mc = opts.mc !== undefined ? opts.mc : marketCapUsd(price);
+  const qtyRaw = (opts.qtyRaw != null) ? String(opts.qtyRaw) : '0';
+  const adding = !!opts.adding;
+  trades.push({
+    id: opts.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 5)),
+    mint: opts.mint || NETWORKS[network].borrowMint,
+    side: 'short', open: true, adding,
+    entryTime: opts.entryTime || new Date().toISOString(),
+    entryPrice: price, entryMc: mc, qtyRaw,
+    sigs: opts.sigs || [],
+  });
+  setPoolTrades(trades);
+  const book = getBook();
+  const added = BigInt(qtyRaw || '0');
+  const oldQty = BigInt(book.qtyRaw || '0');
+  const isAdd = (book.open && oldQty > 0n && added > 0n) || (adding && oldQty > 0n);
+  const fill = { qtyRaw, price, mc, time: opts.entryTime || new Date().toISOString(), id: opts.id, kind: isAdd ? 'add' : 'entry' };
+  if (isAdd) {
+    book.avgEntryPrice = (Number(oldQty) * book.avgEntryPrice + Number(added) * price) / Number(oldQty + added);
+    book.fills = (book.fills || []).concat([fill]);
+  } else {
+    if (book.fills && book.fills.length) book.closedFills = (book.closedFills || []).concat(book.fills);
+    book.avgEntryPrice = price;
+    book.fills = [fill];
+  }
+  book.avgEntryMc = marketCapUsd(book.avgEntryPrice);
+  book.qtyRaw = (oldQty + added).toString();
+  book.open = true;
+  setBook(book);
+  return trades[trades.length - 1];
+}
+function recordPoolCover(opts) {
+  const trades = getPoolTrades();
+  const price = opts.priceUsd, mc = opts.mc !== undefined ? opts.mc : marketCapUsd(price);
+  const opens = trades.filter(t => t.open);
+  const open = opens.length ? opens[opens.length - 1] : null;
+  if (open && (opts.full !== false)) {
+    const when = opts.exitTime || new Date().toISOString();
+    for (const t of opens) { t.open = false; t.exitTime = when; t.exitPrice = price; t.exitMc = mc; t.coverPct = opts.pct || 100; }
+  } else if (open && opts.full === false) {
+    open.covers = open.covers || [];
+    open.covers.push({ time: opts.exitTime || new Date().toISOString(), price, mc, pct: opts.pct });
+  } else {
+    trades.push({
+      id: opts.id || Date.now().toString(36), mint: opts.mint || NETWORKS[network].borrowMint,
+      side: 'short', open: false,
+      entryTime: opts.entryTime, entryPrice: opts.entryPrice, entryMc: opts.entryMc,
+      exitTime: opts.exitTime || new Date().toISOString(), exitPrice: price, exitMc: mc, coverPct: opts.pct || 100,
+    });
+  }
+  setPoolTrades(trades);
+  const book = getBook();
+  const remaining = (opts.remainingRaw != null) ? String(opts.remainingRaw) : book.qtyRaw;
+  if (opts.full !== false || remaining === '0') {
+    book.open = false; book.qtyRaw = '0';
+    book.closedAt = opts.exitTime || new Date().toISOString();
+    book.lastExitPrice = price;
+  } else {
+    book.qtyRaw = remaining;
+    // weighted average entry stays the same on the remaining quantity
+  }
+  setBook(book);
+}
+function backfillOpenTrade() {
+  const s = poolState; if (!s || !poolSess || !poolSess._hasSigner) return;
+  const has = s.position && (s.collateral > 0n || s.debtShares > 0n) && s.debtShares > 0n;
+  if (!has) return;
+  const trades = getPoolTrades();
+  const book = getBook();
+  if ((book && book.open && BigInt(book.qtyRaw || '0') > 0n) || trades.some(t => t.open)) return;
+  const rec = getRec();
+  recordPoolEntry({
+    id: 'backfill-' + recKey(),
+    priceUsd: rec && (rec.avgEntryPrice || rec.entryPriceUsd) ? Number(rec.avgEntryPrice || rec.entryPriceUsd) : s.memeUsd,
+    entryTime: rec && rec.openedAt ? rec.openedAt : new Date().toISOString(),
+    mint: NETWORKS[network].borrowMint,
+    qtyRaw: rec && rec.qtyRaw ? rec.qtyRaw : s.debt.toString(),
+  });
+  const et = rec && rec.openedAt ? Math.floor(new Date(rec.openedAt).getTime() / 1000) : null;
+  if (et && Number.isFinite(et)) appendPoolTick(rec && rec.entryPriceUsd ? Number(rec.entryPriceUsd) : s.memeUsd, et);
+}
+
+function markerBucket(iso) {
+  const t = Math.floor(new Date(iso).getTime() / 1000);
+  if (!Number.isFinite(t)) return null;
+  return Math.floor(t / tfSeconds(currentTimeframe || '15s')) * tfSeconds(currentTimeframe || '15s');
+}
+function collectPoolMarkers() {
+  const mint = NETWORKS[network] && NETWORKS[network].borrowMint;
+  const trades = getPoolTrades().filter(t => !mint || t.mint === mint);
+  const byTime = new Map();
+  const add = (time, item) => { if (time == null) return; const a = byTime.get(time) || []; a.push(item); byTime.set(time, a); };
+  for (const t of trades) {
+    if (t.entryTime) add(markerBucket(t.entryTime), { kind: 'entry', text: (t.adding ? 'Add ' : 'Entry ') + formatPrice(t.entryPrice), price: t.entryPrice });
+    if (t.exitTime) add(markerBucket(t.exitTime), { kind: 'exit', text: 'Exit ' + formatPrice(t.exitPrice), price: t.exitPrice });
+    if (t.covers) for (const c of t.covers) add(markerBucket(c.time), { kind: 'exit', text: 'Cover ' + formatPrice(c.price), price: c.price });
+  }
+  const markers = [];
+  for (const [time, items] of byTime) {
+    const entries = items.filter(i => i.kind === 'entry');
+    const exits = items.filter(i => i.kind === 'exit');
+    if (entries.length) {
+      markers.push({ time, position: 'aboveBar', color: '#f43f5e', shape: 'arrowDown', text: entries.map(i => i.text).join(' · ') });
+    }
+    if (exits.length) {
+      markers.push({ time, position: 'belowBar', color: '#10b981', shape: 'arrowUp', text: exits.map(i => i.text).join(' · ') });
+    }
+  }
+  markers.sort((a, b) => a.time - b.time);
+  return markers;
+}
+function ensureCandlesForMarkers(markers) {
+  if (!markers.length) return;
+  if (isPoolChart()) {
+    const arr = getMinuteCandles();
+    if (!arr.length) return;
+    const first = arr[0].time, lastPx = arr[0].open;
+    let minT = first;
+    for (const m of markers) if (m.time < minT) minT = m.time;
+    if (minT < first) {
+      const seed = Math.floor(minT / 5) * 5;
+      arr.unshift({ time: seed, open: lastPx, high: lastPx, low: lastPx, close: lastPx });
+      setMinuteCandles(arr);
+    }
+    return;
+  }
+  const key = (selectedMint || '') + '|' + (currentTimeframe || '1m');
+  const arr = ((typeof candleCache !== 'undefined' && candleCache[key]) || []).slice();
+  if (!arr.length) return;
+  const first = arr[0].time, lastPx = arr[0].open;
+  let minT = first;
+  for (const m of markers) if (m.time < minT) minT = m.time;
+  if (minT < first) {
+    const step = Math.max(60, tfSeconds(currentTimeframe) || 60);
+    const seed = Math.floor(minT / step) * step;
+    arr.unshift({ time: seed, open: lastPx, high: lastPx, low: lastPx, close: lastPx });
+    if (typeof candleCache !== 'undefined') candleCache[key] = arr;
+    try { if (candleSeries) candleSeries.setData(arr); } catch (e) {}
+  }
+}
+function setPoolChartMarkers() {
+  if (!candleSeries) return;
+  const markers = collectPoolMarkers();
+  ensureCandlesForMarkers(markers);
+  candleSeries.setMarkers(markers);
+  const legend = document.getElementById('chartMarksLegend');
+  if (!legend) return;
+  const trades = getPoolTrades();
+  const book = getBook();
+  const avg = (book && book.open && book.avgEntryPrice) ? `<span class="mark-avg">Avg entry ${formatPrice(book.avgEntryPrice)}</span>` : '';
+  if (!trades.length && !avg) { legend.innerHTML = ''; return; }
+  const rows = trades.slice(-8).map(t => {
+    const entry = t.entryTime ? `<span class="mark-entry">${t.adding ? 'Add' : 'Entry'} ${formatPrice(t.entryPrice)} · ${new Date(t.entryTime).toLocaleTimeString()}${t.entryMc ? ' · MC ' + formatMc(t.entryMc) : ''}</span>` : '';
+    const exit = t.exitTime ? `<span class="mark-exit">Exit ${formatPrice(t.exitPrice)} · ${new Date(t.exitTime).toLocaleTimeString()}${t.exitMc ? ' · MC ' + formatMc(t.exitMc) : ''}</span>` : (t.open ? '<span>Open</span>' : '');
+    return entry + (exit ? ' ' + exit : '');
+  });
+  legend.innerHTML = (avg ? avg + ' ' : '') + rows.join('');
+}
+function updatePoolChartHeader() {
+  const s = poolState; if (!s) return;
+  const price = s.memeUsd, supply = circulatingSupply(), mc = marketCapUsd(price);
+  lastChartPrice = price; lastChartMc = mc; lastSupply = supply;
+  lastTickAt = lastTickAt || Date.now();
+  if (!isPoolChart()) { updateLiveHeartbeat(); return; }
+  const n = NETWORKS[network];
+  const title = document.getElementById('chartTitle');
+  if (title) title.textContent = (n.borrowSymbol || 'MEME') + (mcAxisOn ? ' MC' : ' / USD');
+  const priceEl = document.getElementById('chartPrice');
+  if (priceEl) { priceEl.textContent = formatPrice(price); priceEl.className = ''; }
+  const mcEl = document.getElementById('chartMc');
+  if (mcEl) { mcEl.textContent = 'MC ' + formatMc(mc); mcEl.dataset.mc = String(mc); mcEl.dataset.price = String(price); mcEl.dataset.supply = String(supply); }
+  updateLiveHeartbeat();
+  const sp = document.getElementById('statPrice'); if (sp) sp.textContent = formatPrice(price);
+  const sm = document.getElementById('statMc'); if (sm) { sm.textContent = formatMc(mc); sm.dataset.mc = String(mc); }
+  const ss = document.getElementById('statSupply'); if (ss) ss.textContent = formatNum(supply);
+  const so = document.getElementById('statOracle'); if (so) so.textContent = s.fresh ? (s.oracleMode === 'pyth' ? 'Pyth · fresh' : 'fresh · ' + s.priceAge + 's') : ('STALE · ' + s.priceAge + 's');
+}
+function renderPoolStatsGrid() {
+  const grid = document.getElementById('statsGrid'); if (!grid) return;
+  const s = poolState; if (!s) return;
+  const mc = marketCapUsd(s.memeUsd), supply = circulatingSupply();
+  grid.innerHTML = `
+    <div class="stat"><label>Price</label><div class="value" id="statPrice">${formatPrice(s.memeUsd)}</div></div>
+    <div class="stat"><label>MCap</label><div class="value" id="statMc">${formatMc(mc)}</div></div>
+    <div class="stat"><label>Circ. supply</label><div class="value" id="statSupply">${formatNum(supply)}</div></div>
+    <div class="stat"><label>Oracle</label><div class="value" id="statOracle">${s.fresh ? 'fresh' : 'STALE'}</div></div>`;
+}
+function candlesToMc(candles) {
+  const supply = circulatingSupply();
+  return candles.map(c => ({ time: c.time, value: c.close * supply }));
+}
+function scaleCandles(candles) {
+  if (!mcAxisOn) return candles;
+  const supply = circulatingSupply();
+  return candles.map(c => ({ time: c.time, open: c.open * supply, high: c.high * supply, low: c.low * supply, close: c.close * supply }));
+}
+function chartValue(price) { return mcAxisOn ? Number(price) * circulatingSupply() : Number(price); }
+function applyPoolPriceFormat() {
+  if (!candleSeries) return;
+  if (mcAxisOn) {
+    candleSeries.applyOptions({ priceFormat: { type: 'custom', minMove: 1, formatter: v => formatMc(v) } });
+  } else {
+    candleSeries.applyOptions({ priceFormat: { type: 'price', precision: 6, minMove: 0.000001 } });
+  }
+}
+function setPoolMcAxis(on) {
+  mcAxisOn = !!on;
+  const box = document.getElementById('mcAxisToggle'); if (box) box.checked = mcAxisOn;
+  if (mcSeries) { try { mcSeries.setData([]); } catch (e) {} }
+  if (!chart || !candleSeries) return;
+  lastAvgLineVal = null; lastLiqLineVal = null;
+  poolChartReady = false;
+  renderPoolCandles(true);
+  updatePoolChartHeader();
+}
+function indicatorOn(id, fallbackId) {
+  const el = document.getElementById(id);
+  if (el) return !!el.checked;
+  if (fallbackId) { const f = document.getElementById(fallbackId); if (f) return !!f.checked; }
+  return true;
+}
+function setPoolIndicators() {
+  if (isPoolChart()) updatePoolIndicators(scaleCandles(visiblePoolCandles()));
+  else {
+    const key = (selectedMint || '') + '|' + (currentTimeframe || '1m');
+    updatePoolIndicators((typeof candleCache !== 'undefined' && candleCache[key]) || []);
+  }
+}
+function updatePoolIndicators(candles) {
+  if (!chart) return;
+  candles = candles || [];
+  const e9 = indicatorOn('ema9Toggle', 'emaToggle');
+  const e21 = indicatorOn('ema21Toggle', 'emaToggle');
+  const ri = indicatorOn('rsiToggle');
+  if (ema9Series) ema9Series.setData(e9 && candles.length ? ema(candles, 9) : []);
+  if (ema21Series) ema21Series.setData(e21 && candles.length ? ema(candles, 21) : []);
+  if (smaSeries) smaSeries.setData([]);
+  if (bbUpper) { bbUpper.setData([]); if (bbLower) bbLower.setData([]); }
+  if (ri && candles.length) {
+    if (!rsiSeries) {
+      rsiSeries = chart.addLineSeries({ color: '#ec4899', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, priceScaleId: 'rsi' });
+      chart.priceScale('rsi').applyOptions({ scaleMargins: { top: 0.72, bottom: 0 }, borderVisible: false });
+    }
+    rsiSeries.setData(rsi(candles));
+  } else if (rsiSeries) rsiSeries.setData([]);
+}
+let avgEntryLine = null, liqPriceLine = null, lastAvgLineVal = null, lastLiqLineVal = null;
+function updatePriceLines() {
+  if (!candleSeries) return;
+  try { updatePriceLinesInner(); } catch (e) { console.error('updatePriceLines', e); }
+}
+function updatePriceLinesInner() {
+  if (!isActiveTradeChart() || !candleSeries) return;
+  const book = (typeof getBook === 'function') ? getBook() : null;
+  const s = poolState;
+  const avgVal = (book && book.open && book.avgEntryPrice > 0) ? chartValue(book.avgEntryPrice) : null;
+  const liqVal = (s && s.liqPriceUsd > 0 && s.debtShares > 0n) ? chartValue(s.liqPriceUsd) : null;
+  if (avgVal !== lastAvgLineVal) {
+    try { if (avgEntryLine) { candleSeries.removePriceLine(avgEntryLine); avgEntryLine = null; } } catch (e) {}
+    if (avgVal != null && Number.isFinite(avgVal)) {
+      avgEntryLine = candleSeries.createPriceLine({ price: avgVal, color: '#f59e0b', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Avg entry' });
+    }
+    lastAvgLineVal = avgVal;
+  }
+  if (liqVal !== lastLiqLineVal) {
+    try { if (liqPriceLine) { candleSeries.removePriceLine(liqPriceLine); liqPriceLine = null; } } catch (e) {}
+    if (liqVal != null && Number.isFinite(liqVal)) {
+      liqPriceLine = candleSeries.createPriceLine({ price: liqVal, color: '#fb7185', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Liq' });
+    }
+    lastLiqLineVal = liqVal;
+  }
+}
+function renderPoolCandles(fullReset) {
+  if (!candleSeries) return;
+  const raw = visiblePoolCandles();
+  if (!raw.length) return;
+  const candles = scaleCandles(raw);
+  try {
+    if (fullReset || !poolChartReady) {
+      applyPoolPriceFormat();
+      candleSeries.setData(candles);
+      if (mcSeries) { try { mcSeries.setData([]); } catch (e) {} }
+      try { setPoolChartMarkers(); } catch (e) { console.error('setPoolChartMarkers', e); }
+      try { updatePoolIndicators(candles); } catch (e) { console.error('updatePoolIndicators', e); }
+      lastAvgLineVal = null; lastLiqLineVal = null;
+      try { updatePriceLines(); } catch (e) { console.error('updatePriceLines', e); }
+      try { chart.timeScale().fitContent(); } catch (e) {}
+      poolChartFitted = true;
+      poolChartReady = true;
+    } else {
+      const last = candles[candles.length - 1];
+      try { candleSeries.update(last); } catch (e) {
+        try { candleSeries.setData(candles); } catch (e2) { console.error('setData after update', e2); }
+      }
+      try { updatePoolIndicators(candles); } catch (e) { console.error('updatePoolIndicators', e); }
+      try { updatePriceLines(); } catch (e) { console.error('updatePriceLines', e); }
+    }
+  } catch (e) {
+    console.error('renderPoolCandles', e);
+    try { applyPoolPriceFormat(); candleSeries.setData(candles); poolChartReady = true; } catch (e2) {}
+  }
+  try { updatePoolChartHeader(); } catch (e) { console.error('updatePoolChartHeader', e); }
+  chartTicks += 1;
+  lastTickAt = Date.now();
+}
+function selectPoolChart(force) {
+  const t = currentTrack;
+  if (t && t.mint) { jumpToTrackedToken(); return; }
+  selectPoolChartRaw(force);
+}
+function selectPoolChartRaw(force) {
+  if (!poolState) return;
+  const n = NETWORKS[network];
+  if (!force && selectedMint && n.borrowMint && selectedMint !== n.borrowMint) return;
+  selectedMint = n.borrowMint;
+  selectedPair = {
+    baseToken: { address: n.borrowMint, symbol: n.borrowSymbol || 'MEME', name: n.borrowSymbol || 'MEME' },
+    pairAddress: 'pool:' + n.pool,
+    priceUsd: poolState.memeUsd,
+    marketCap: marketCapUsd(poolState.memeUsd),
+    liquidity: { usd: 0 }, volume: { h24: 0 }, priceChange: { h24: 0 },
+  };
+  if (!window.__poolTfPicked) {
+    window.__poolTfPicked = true;
+    currentTimeframe = '15s';
+    document.querySelectorAll('.chart-toolbar button[data-tf]').forEach(b => b.classList.toggle('active-tf', b.dataset.tf === '15s'));
+  }
+  poolChartReady = false;
+  renderPoolStatsGrid();
+  renderPoolCandles(true);
+  updatePoolChartHeader();
+  syncPoolChartButton();
+  updateEngineNote();
+}
+function onPoolStateTick() {
+  if (!poolState || !(poolState.memeUsd > 0)) return;
+  appendPoolTick(poolState.memeUsd);
+  backfillOpenTrade();
+  refreshTrack().catch(() => {});
+  if (!selectedPair) {
+    if (currentTrack && currentTrack.mint) jumpToTrackedToken();
+    else selectPoolChartRaw(true);
+  } else if (isPoolChart()) {
+    selectedPair.priceUsd = poolState.memeUsd;
+    selectedPair.marketCap = marketCapUsd(poolState.memeUsd);
+    renderPoolCandles(false);
+  } else {
+    tickMarketChart();
+  }
+  renderPoolOrders();
+  syncPoolChartButton();
+  updateSyncBannerFromState();
+}
+
+loadCandles = async function() {
+  if (isPoolChart()) { poolChartReady = false; renderPoolCandles(true); return; }
+  if (tfSeconds(currentTimeframe) < 60) {
+    currentTimeframe = '1m';
+    document.querySelectorAll('.chart-toolbar button[data-tf]').forEach(b => b.classList.toggle('active-tf', b.dataset.tf === '1m'));
+  }
+  try { clearPoolPriceLines(); } catch (e) {}
+  syncPoolChartButton();
+  updateEngineNote();
+  let out;
+  if (_loadCandlesOrig) out = await _loadCandlesOrig();
+  if (isActiveTradeChart()) {
+    try { setPoolChartMarkers(); } catch (e) {}
+    lastAvgLineVal = null; lastLiqLineVal = null;
+    try { updatePriceLines(); } catch (e) {}
+  }
+  return out;
+};
+if (typeof selectPair === 'function' && !window.__poolSelectHooked) {
+  window.__poolSelectHooked = true;
+  const _selectPairOrig = selectPair;
+  window.__selectPairOrig = _selectPairOrig;
+  selectPair = function(pair) {
+    const n = NETWORKS[network];
+    if (n && n.borrowMint && pair && pair.baseToken && pair.baseToken.address === n.borrowMint) {
+      if (poolState) selectPoolChartRaw(true);
+      return;
+    }
+    beginMarketChart(pair);
+    const out = _selectPairOrig(pair);
+    maybeTrackSelectedToken(pair).catch(e => console.error('track token', e));
+    return out;
+  };
+}
+updateMarkers = function() {
+  if (isActiveTradeChart()) { setPoolChartMarkers(); return; }
+  if (_updateMarkersOrig) return _updateMarkersOrig();
+};
+if (typeof updateIndicators === 'function' && !window.__poolIndHooked) {
+  window.__poolIndHooked = true;
+  const _updateIndicatorsOrig = updateIndicators;
+  updateIndicators = function() {
+    setPoolIndicators();
+  };
+}
+if (typeof updateChartPanel === 'function' && !window.__poolPanelHooked) {
+  window.__poolPanelHooked = true;
+  const _updateChartPanelOrig = updateChartPanel;
+  updateChartPanel = function(pair) {
+    _updateChartPanelOrig(pair);
+    if (pair && pair.baseToken && !isPoolChart()) {
+      const title = document.getElementById('chartTitle');
+      if (title) title.textContent = (pair.baseToken.symbol || pair.baseToken.name) + ' / USD';
+    }
+  };
+}
+if (typeof setTimeframe === 'function' && !window.__poolTfHooked) {
+  window.__poolTfHooked = true;
+  const _setTimeframeOrig = setTimeframe;
+  setTimeframe = function(tf) {
+    window.__poolTfPicked = true;
+    return _setTimeframeOrig(tf);
+  };
+}
+
+function setPoolOpenType(type) {
+  poolOpenType = type === 'limit' ? 'limit' : 'market';
+  const m = document.getElementById('openMktBtn'), l = document.getElementById('openLmtBtn'), row = document.getElementById('openLimitRow'), btn = document.getElementById('openShortBtn');
+  if (m) m.classList.toggle('active-tf', poolOpenType === 'market');
+  if (l) l.classList.toggle('active-tf', poolOpenType === 'limit');
+  if (row) row.classList.toggle('hidden', poolOpenType !== 'limit');
+  syncOpenButtonLabel();
+  if (poolOpenType === 'limit' && poolState) {
+    const el = document.getElementById('openTrigger');
+    if (el && !el.value) el.value = poolOpenTrigger === 'mc' ? String(marketCapUsd(poolState.memeUsd)) : String(poolState.memeUsd);
+  }
+  updateOpenTriggerLabel();
+}
+function setPoolCloseType(type) {
+  poolCloseType = (type === 'limit' || type === 'stop') ? type : 'market';
+  const m = document.getElementById('closeMktBtn'), l = document.getElementById('closeLmtBtn'), st = document.getElementById('closeStopBtn'), row = document.getElementById('closeLimitRow'), btn = document.getElementById('closeShortBtn');
+  if (m) m.classList.toggle('active-tf', poolCloseType === 'market');
+  if (l) l.classList.toggle('active-tf', poolCloseType === 'limit');
+  if (st) st.classList.toggle('active-tf', poolCloseType === 'stop');
+  if (row) row.classList.toggle('hidden', poolCloseType === 'market');
+  if (btn && !poolBusy) btn.textContent = poolCloseType === 'limit' ? 'Place Limit Cover' : (poolCloseType === 'stop' ? 'Place Stop Cover' : 'Close Short');
+  if (poolCloseType !== 'market' && poolState) {
+    const el = document.getElementById('closeTrigger');
+    if (el && !el.value) el.value = poolCloseTrigger === 'mc' ? String(marketCapUsd(poolState.memeUsd)) : String(poolState.memeUsd);
+  }
+  updateCloseTriggerLabel();
+}
+function setPoolOpenTrigger(kind) {
+  poolOpenTrigger = kind === 'mc' ? 'mc' : 'price';
+  const p = document.getElementById('openTrigPriceBtn'), m = document.getElementById('openTrigMcBtn');
+  if (p) p.classList.toggle('active-tf', poolOpenTrigger === 'price');
+  if (m) m.classList.toggle('active-tf', poolOpenTrigger === 'mc');
+  if (poolState) {
+    const el = document.getElementById('openTrigger');
+    if (el) el.value = poolOpenTrigger === 'mc' ? String(marketCapUsd(poolState.memeUsd)) : String(poolState.memeUsd);
+  }
+  updateOpenTriggerLabel();
+}
+function setPoolCloseTrigger(kind) {
+  poolCloseTrigger = kind === 'mc' ? 'mc' : 'price';
+  const p = document.getElementById('closeTrigPriceBtn'), m = document.getElementById('closeTrigMcBtn');
+  if (p) p.classList.toggle('active-tf', poolCloseTrigger === 'price');
+  if (m) m.classList.toggle('active-tf', poolCloseTrigger === 'mc');
+  if (poolState) {
+    const el = document.getElementById('closeTrigger');
+    if (el) el.value = poolCloseTrigger === 'mc' ? String(marketCapUsd(poolState.memeUsd)) : String(poolState.memeUsd);
+  }
+  updateCloseTriggerLabel();
+}
+function updateOpenTriggerLabel() {
+  const el = document.getElementById('openTriggerLabel'); if (!el) return;
+  el.textContent = poolOpenTrigger === 'mc'
+    ? 'Limit short trigger (market cap USD) — opens when MC ≥ trigger'
+    : 'Limit short trigger (USD per token) — opens when price ≥ trigger';
+}
+function updateCloseTriggerLabel() {
+  const el = document.getElementById('closeTriggerLabel'); if (!el) return;
+  if (poolCloseType === 'stop') {
+    el.textContent = poolCloseTrigger === 'mc'
+      ? 'Stop-cover trigger (market cap USD) — covers when MC ≥ trigger'
+      : 'Stop-cover trigger (USD per token) — covers when price ≥ trigger';
+  } else {
+    el.textContent = poolCloseTrigger === 'mc'
+      ? 'Limit cover trigger (market cap USD) — covers when MC ≤ trigger'
+      : 'Limit cover trigger (USD per token) — covers when price ≤ trigger';
+  }
+}
+
+function orderStore() { state.poolOrders = state.poolOrders || {}; return state.poolOrders; }
+function getPoolOrders() { return (orderStore()[recKey()] || []).slice(); }
+function setPoolOrders(arr) { orderStore()[recKey()] = arr; saveState(); }
+function parseTriggerInputs(which) {
+  const mode = which === 'open' ? poolOpenTrigger : poolCloseTrigger;
+  const raw = parseFloat(document.getElementById(which === 'open' ? 'openTrigger' : 'closeTrigger').value);
+  if (!(raw > 0) || !Number.isFinite(raw)) throw Error('Enter a trigger ' + (mode === 'mc' ? 'market cap' : 'price') + ' above 0');
+  return mode === 'mc' ? { triggerKind: 'mc', triggerMc: raw } : { triggerKind: 'price', triggerPrice: raw };
+}
+function orderTriggered(o, price, mc) {
+  const p = o.triggerKind === 'mc' ? mc : price;
+  const t = o.triggerKind === 'mc' ? Number(o.triggerMc) : Number(o.triggerPrice);
+  if (!(t > 0) || !Number.isFinite(p)) return false;
+  if (o.kind === 'limit-short' || o.kind === 'stop-cover') return p >= t;
+  if (o.kind === 'limit-cover') return p <= t;
+  return false;
+}
+function describeOrder(o) {
+  const trig = o.triggerKind === 'mc' ? ('MC ' + formatMc(o.triggerMc)) : formatPrice(o.triggerPrice);
+  if (o.kind === 'limit-short') return 'Limit short @ ' + trig + (o.triggerKind === 'price' ? '+' : '+');
+  if (o.kind === 'limit-cover') return 'Limit cover @ ' + trig + ' or better';
+  if (o.kind === 'stop-cover') return 'Stop cover @ ' + trig;
+  return o.kind;
+}
+function renderPoolOrders() {
+  const el = document.getElementById('poolPendingList'); if (!el) return;
+  const pending = getPoolOrders().filter(o => o.status === 'pending' || o.status === 'error');
+  if (!pending.length) { el.innerHTML = '<div class="empty" style="padding:0.45rem;">None — limit and stop orders only fill while this page is open.</div>'; return; }
+  el.innerHTML = pending.map(o => {
+    const detail = o.kind === 'limit-short'
+      ? ('collateral ' + escapeHtml(String(o.collateral)) + ' · ' + escapeHtml(String(o.ltv)) + '% LTV')
+      : ('cover ' + escapeHtml(String(o.pct)) + '%');
+    const err = o.lastError ? ('<div class="neg">' + escapeHtml(o.lastError) + '</div>') : '';
+    return `<div class="pending-item" data-order-id="${escapeHtml(o.id)}" data-kind="${escapeHtml(o.kind)}" data-status="${escapeHtml(o.status)}"><div><strong>${escapeHtml(describeOrder(o))}</strong><div class="muted">${detail}</div>${err}</div><button class="secondary" style="padding:0.12rem 0.35rem;font-size:0.6rem;" onclick="cancelPoolOrder('${o.id}')">Cancel</button></div>`;
+  }).join('');
+}
+async function placePoolOrder(kind) {
+  requireSigner();
+  const s = poolState; if (!s) throw Error('Pool not loaded yet');
+  const order = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind, status: 'pending', created: new Date().toISOString() };
+  if (kind === 'limit-short') {
+    const collStr = document.getElementById('shortCollateral').value || '0';
+    const ltvStr = document.getElementById('shortLtv').value;
+    const coll = toUnits(collStr, s.dColl);
+    if (coll <= 0n) throw Error('Enter collateral to deposit');
+    const ltvBps = Math.round(parseFloat(ltvStr) * 100);
+    if (!(ltvBps > 0)) throw Error('Enter an LTV %');
+    if (ltvBps > s.pool.config.ltvBps) throw Error(`LTV above the pool maximum (${s.pool.config.ltvBps / 100}%) would be rejected (BorrowLimit)`);
+    order.collateral = collStr; order.ltv = ltvStr;
+    Object.assign(order, parseTriggerInputs('open'));
+  } else {
+    if (!s.position || (s.collateral === 0n && s.debtShares === 0n)) throw Error('No open short to cover');
+    order.pct = Math.min(100, Math.max(1, parseFloat(document.getElementById('closePctPool').value) || 100));
+    Object.assign(order, parseTriggerInputs('close'));
+  }
+  const list = getPoolOrders();
+  list.push(order);
+  setPoolOrders(list);
+  renderPoolOrders();
+  poolNotify('ok', describeOrder(order) + ' placed. It only fills while this page stays open. Your key stays in this browser.');
+  await checkPoolOrders();
+}
+function cancelPoolOrder(id) {
+  const list = getPoolOrders();
+  const o = list.find(x => x.id === id);
+  if (!o || (o.status !== 'pending' && o.status !== 'error')) return;
+  o.status = 'cancelled'; o.cancelledAt = new Date().toISOString();
+  setPoolOrders(list);
+  renderPoolOrders();
+  poolNotify('info', 'Cancelled ' + describeOrder(o) + '.');
+}
+async function checkPoolOrders() {
+  if (poolBusy || poolOrderChecking || network === 'mainnet') return;
+  const s = poolState; if (!s) return;
+  const price = s.memeUsd, mc = marketCapUsd(price);
+  const list = getPoolOrders();
+  const due = list.filter(o => (o.status === 'pending' || o.status === 'error') && orderTriggered(o, price, mc) && (!o.cooldownUntil || Date.now() >= o.cooldownUntil) && !o.inflight);
+  if (!due.length) return;
+  const o = due[0];
+  o.inflight = true; setPoolOrders(list);
+  poolOrderChecking = true;
+  try {
+    poolNotify('info', 'Trigger reached (' + formatPrice(price) + ', MC ' + formatMc(mc) + '). Filling ' + describeOrder(o) + '…');
+    let ok;
+    if (o.kind === 'limit-short') {
+      document.getElementById('shortCollateral').value = o.collateral;
+      document.getElementById('shortLtv').value = o.ltv;
+      ok = await executePoolOpen();
+    } else {
+      document.getElementById('closePctPool').value = String(o.pct);
+      ok = await executePoolClose();
+    }
+    const latest = getPoolOrders().find(x => x.id === o.id) || o;
+    if (!ok) {
+      latest.inflight = false; latest.status = 'error';
+      latest.lastError = (document.getElementById('poolMsg') || {}).textContent || 'Order did not fill';
+      latest.cooldownUntil = Date.now() + 15000;
+      setPoolOrders(getPoolOrders().map(x => x.id === latest.id ? latest : x));
+      renderPoolOrders();
+      return;
+    }
+    latest.status = 'filled'; latest.filledAt = new Date().toISOString(); latest.filledPrice = price; latest.filledMc = mc; latest.inflight = false; latest.lastError = '';
+    setPoolOrders(getPoolOrders().map(x => x.id === latest.id ? latest : x));
+    renderPoolOrders();
+  } catch (e) {
+    const latest = getPoolOrders().find(x => x.id === o.id) || o;
+    latest.inflight = false; latest.status = 'error'; latest.lastError = friendly(e); latest.cooldownUntil = Date.now() + 15000;
+    setPoolOrders(getPoolOrders().map(x => x.id === latest.id ? latest : x));
+    renderPoolOrders();
+    poolNotify('err', 'Order could not fill: ' + friendly(e));
+    document.getElementById('poolMsg').dataset.error = e.parsed?.name || 'Error';
+  } finally {
+    poolOrderChecking = false;
+  }
+}
+
+
+window.__pool = {
+  get session() { return poolSess; }, get state() { return poolState; }, refresh: poolRefresh, get network() { return network; },
+  get marks() { return getPoolTrades(); },
+  get orders() { return getPoolOrders(); },
+  get book() { return getBook(); },
+  get chart() {
+    const live = document.getElementById('chartLive');
+    const market = !isPoolChart();
+    const mkey = (selectedMint || '') + '|' + (currentTimeframe || '1m');
+    const marketCandles = (typeof candleCache !== 'undefined' && candleCache[mkey]) || [];
+    const marketPrice = market ? Number(selectedPair && selectedPair.priceUsd) : lastChartPrice;
+    const marketMc = market ? Number((selectedPair && (selectedPair.marketCap || selectedPair.fdv)) || 0) : lastChartMc;
+    return {
+      price: marketPrice, mc: marketMc, supply: market ? 0 : lastSupply, ticks: chartTicks, lastTickAt,
+      intervalMs: POOL_CHART_INTERVAL_MS, candles: market ? marketCandles : visiblePoolCandles(),
+      markerTexts: (isActiveTradeChart() || !market) ? collectPoolMarkers().map(m => m.text) : [],
+      engine: 'lightweight-charts', tf: currentTimeframe, mcAxis: mcAxisOn,
+      heartbeat: live ? live.textContent.trim() : '',
+      liveStatus: live ? live.dataset.status : '',
+      liveAge: live ? live.dataset.age : '',
+      fails: poolRefreshFails,
+      mode: market ? 'market' : 'pool',
+      mint: selectedMint || '',
+      symbol: (selectedPair && selectedPair.baseToken && (selectedPair.baseToken.symbol || selectedPair.baseToken.name)) || '',
+    };
+  },
+  get track() { return currentTrack; },
+  selectPoolChart: () => selectPoolChart(true),
+  jumpToTrackedToken,
+  resumeLiveFeed,
+  setMcAxis: setPoolMcAxis,
+  setIndicators: setPoolIndicators,
+  indicators: () => ({
+    ema9: !!document.getElementById('ema9Toggle')?.checked,
+    ema21: !!document.getElementById('ema21Toggle')?.checked,
+    rsi: !!document.getElementById('rsiToggle')?.checked,
+    mcAxis: mcAxisOn,
+    tf: currentTimeframe,
+  }),
+  cancelOrder: cancelPoolOrder,
+  __seedTick: (t, p) => { appendPoolTick(p, t); },
+};
+
+setInterval(refreshMarks, 5000);
+refreshMarks();
+
+document.getElementById('searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') searchTokens(); });
+updateModeUI();
+initNetwork();
+renderPositions(); renderHistory(); renderPending(); renderWatchlist();
+loadScanner('gainers');
+</script>
+</body>
+</html>
