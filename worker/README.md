@@ -15,7 +15,9 @@ Endpoints: `GET /health /status /test/price /test/track-token`, `POST /price/ref
 
 ## Devnet RPC (important)
 `api.devnet.solana.com` refuses requests from Cloudflare Workers (HTTP 403 "Your IP or provider is blocked").
-Set `RPC_URL` to your own free devnet RPC URL (Helius or Alchemy free plan) as a **secret**.
+Set `RPC_URL` to your own free devnet RPC URL (Helius or Alchemy free plan) as a **secret**. Keep calls modest: a price post is about 3-4 RPC calls (blockhash, send, 1-2 status polls); `getProgramAccounts` (open-position check) runs only on demand, cached 15 s.
+
+`GET /test/feed-debug?mint=<mint>` shows what each price source answers right now.
 Without it the Worker falls back to OnFinality's keyless public devnet endpoint, which rate-limits quickly.
 
 ## Free-plan budget (per day, resets 00:00 UTC)
@@ -29,7 +31,7 @@ Without it the Worker falls back to OnFinality's keyless public devnet endpoint,
 
 Deployed at https://meme-trader-devnet.sailorboy-memetrader.workers.dev (account: workers.dev subdomain `sailorboy-memetrader`).
 
-Live prices come from DexScreener, then DexScreener (latest API), Raydium and GeckoTerminal; Cloudflare's shared IPs get 429s from any single source, so a source that answers 429 is skipped for 45 s. The tracker keeps using the source its anchor came from and rebases the anchor when it has to switch (no false jump).
+Live prices come from DexScreener, then Jupiter (lite), Raydium, DexScreener (latest API) and GeckoTerminal (DexScreener currently answers 429 to Cloudflare's shared IPs, Jupiter carries most coins); Cloudflare's shared IPs get 429s from any single source, so a source that answers 429 is skipped for 45 s. The tracker keeps using the source its anchor came from and rebases the anchor when it has to switch (no false jump).
 
 Note: after `wrangler deploy` the already-running Durable Object picks up new code after a short delay (seconds to a few minutes).
 
