@@ -28,6 +28,7 @@ EXPECT_PRICE_AUTHORITY = "CKJNXMNDMSTsC6R9AqWkZ1br8VapKhajymyqTowSzt73"
 EXPECT_DESK = "C8bjpDY2cuwEUjwbCWWXBriMEokvwCzhjqvrijL1ZCtL"
 EXPECT_FAUCET = "4ooH8bbwN5gFg1KTaRzY1KtFL62osxDb8J7UwJnXLBPh"
 IGNORE_OWNERS = "EoWRyuByKjzR72Ug2AWmveUs37aug4KWQkYn7JkS1iR1"   # old e2e throwaway with a leftover test position
+KNOWN_OWNERS = "7wWMN5EE4MKdbUXrLDT38Lvu5f4twN719TmJAPUKgMYN"   # Casey's Phantom (devnet); always PDA-checked so status cannot drop his short
 ALLOWED_ORIGINS = "https://sailorboy31-sys.github.io"
 TICK_MS = "5000"        # keeper loop (live-coin check) every 5 s
 HEARTBEAT_MS = "15000"  # price heartbeat every 15 s (pool staleness window is 30 s)

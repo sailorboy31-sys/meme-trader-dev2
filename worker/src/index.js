@@ -109,10 +109,12 @@ export class Keeper extends DurableObject {
     this.deskAtas = { [cfg.collateralMint]: await S.ata(this.deskKey.address, cfg.collateralMint), [cfg.borrowMint]: await S.ata(this.deskKey.address, cfg.borrowMint) };
     this.faucetAta = await S.ata(this.faucetKey.address, cfg.collateralMint);
     this.ignore = new Set(String(e.IGNORE_OWNERS || '').split(',').map(s => s.trim()).filter(Boolean));
+    this.knownOwners = String(e.KNOWN_OWNERS || '').split(',').map(s => s.trim()).filter(Boolean);
     const st = this.ctx.storage;
     this.target = (await st.get('target')) || null; // scaled price string
     this.track = (await st.get('track')) || null;
     this.lastOpens = (await st.get('lastOpens')) || [];
+    this.lastGpa = 0;
   }
   async ensureNetwork() {
     if (this.networkOk) return;
@@ -227,38 +229,85 @@ export class Keeper extends DurableObject {
     return { pool: S.b58encode(d.slice(8, 40)), owner: S.b58encode(d.slice(40, 72)), collateral: S.rdU(d, 72, 8), debtShares: S.rdU(d, 80, 8) };
   }
   isOpen(p) { return p && p.pool === this.cfg.pool && (p.collateral > 0n || p.debtShares > 0n) && !this.ignore.has(p.owner); }
-  async recheckKnown() {
-    if (!this.lastOpens.length) return [];
-    const pdas = []; for (const row of this.lastOpens) pdas.push(S.b58encode(await S.findPda([new TextEncoder().encode('position'), S.pk(this.cfg.pool), S.pk(row.owner)], this.cfg.programId)));
+  // Owners we can check cheaply via their position PDA (getMultipleAccounts). lastOpens is a watch
+  // list, not only the last GPA result: faucet/desk add the wallet as soon as it is used, and
+  // KNOWN_OWNERS (e.g. Casey's Phantom) are always included. GPA is only a discovery fallback.
+  watchOwners() {
+    const s = new Set();
+    for (const row of this.lastOpens) if (row && row.owner) s.add(row.owner);
+    for (const o of this.knownOwners) s.add(o);
+    return [...s].filter(o => isAddr(o) && !this.ignore.has(o));
+  }
+  async watchOwner(owner) {
+    const o = String(owner || '');
+    if (!isAddr(o) || this.ignore.has(o)) return;
+    if (this.lastOpens.some(r => r.owner === o)) return;
+    this.lastOpens = [...this.lastOpens, { owner: o }];
+    this.posCache = { t: 0, list: this.posCache.list, ok: false }; // next status rechecks PDAs
+    await this.ctx.storage.put('lastOpens', this.lastOpens);
+  }
+  async recheckOwners(owners) {
+    if (!owners.length) return [];
+    const pdas = [];
+    for (const o of owners) pdas.push(S.b58encode(await S.findPda([new TextEncoder().encode('position'), S.pk(this.cfg.pool), S.pk(o)], this.cfg.programId)));
     const r = await this.rpc('getMultipleAccounts', [pdas, { encoding: 'base64', commitment: 'confirmed' }]);
     return r.value.map(v => v && this.decodePos(S.unb64(v.data[0]))).filter(p => this.isOpen(p)).map(p => ({ owner: p.owner }));
   }
-  async openPositions(maxAgeMs = 8000) {
-    if (this.posCache.ok && now() - this.posCache.t < maxAgeMs) return this.posCache.list;
-    let accs;
-    try { accs = await this.rpc('getProgramAccounts', [this.cfg.programId, { encoding: 'base64', commitment: 'confirmed', filters: [{ dataSize: 88 }, { memcmp: { offset: 8, bytes: this.cfg.pool } }] }]); }
-    catch (e) {
-      const known = await this.recheckKnown().catch(() => []);
-      if (known.length || this.posCache.ok) { const list = known.length ? known : this.posCache.list; this.posCache = { t: now(), list, ok: true }; return list; }
-      throw err('could not check open positions; not switching tokens', 503);
+  async recheckKnown() { return this.recheckOwners(this.watchOwners()); }
+  // discover=true (coin-switch lock): also run getProgramAccounts once, in case a short exists for a
+  // wallet we have not watched yet. Status uses discover=false: PDA check only, plus a GPA at most
+  // once a minute if the watch list is empty (keeps Helius use modest; GPA is the expensive call).
+  async openPositions(maxAgeMs = 8000, { discover = false } = {}) {
+    if (!discover && this.posCache.ok && now() - this.posCache.t < maxAgeMs) return this.posCache.list;
+    let list = await this.recheckKnown().catch(() => null);
+    const needDiscover = discover || (list && list.length === 0 && this.watchOwners().length === 0) || (now() - this.lastGpa > 60000 && (!list || !list.length));
+    // Never treat an empty or failed GPA as "no open shorts" when PDAs already found some.
+    if (needDiscover && (discover || !list || !list.length)) {
+      try {
+        const accs = await this.rpc('getProgramAccounts', [this.cfg.programId, { encoding: 'base64', commitment: 'confirmed', filters: [{ dataSize: 88 }, { memcmp: { offset: 8, bytes: this.cfg.pool } }] }]);
+        this.lastGpa = now();
+        const fromGpa = [];
+        for (const a of accs) { const p = this.decodePos(S.unb64(a.account.data[0])); if (this.isOpen(p)) fromGpa.push({ owner: p.owner }); }
+        if (fromGpa.length) {
+          const have = new Set((list || []).map(r => r.owner));
+          list = list || [];
+          for (const r of fromGpa) if (!have.has(r.owner)) list.push(r);
+        } else if (list == null) list = [];
+      } catch (e) {
+        if (list == null) {
+          if (this.posCache.ok && this.posCache.list.length) list = this.posCache.list;
+          else throw err('could not check open positions; not switching tokens', 503);
+        }
+      }
     }
-    let list = [];
-    for (const a of accs) { const p = this.decodePos(S.unb64(a.account.data[0])); if (this.isOpen(p)) list.push({ owner: p.owner }); }
-    if (!list.length) { const known = await this.recheckKnown().catch(() => []); if (known.length) list = known; } // public devnet can return an empty set under load: fail closed
+    if (list == null) list = this.posCache.list || [];
     this.posCache = { t: now(), list, ok: true };
-    if (JSON.stringify(list) !== JSON.stringify(this.lastOpens)) { this.lastOpens = list; await this.ctx.storage.put('lastOpens', list); }
+    // Remember currently-open owners (and keep KNOWN_OWNERS in the watch set via watchOwners()).
+    // Do not replace the watch list with an empty GPA result: that was dropping a just-opened short.
+    const have = new Set(this.lastOpens.map(r => r.owner));
+    let changed = false;
+    for (const r of list) if (!have.has(r.owner)) { this.lastOpens.push(r); have.add(r.owner); changed = true; }
+    // Drop from the watch list only when the PDA check confirmed that owner is no longer open,
+    // and they are not a configured known owner.
+    const known = new Set(this.knownOwners);
+    const open = new Set(list.map(r => r.owner));
+    const kept = this.lastOpens.filter(r => open.has(r.owner) || known.has(r.owner));
+    if (kept.length !== this.lastOpens.length) { this.lastOpens = kept; changed = true; }
+    if (changed) await this.ctx.storage.put('lastOpens', this.lastOpens);
     return list;
   }
   async trackStatus() {
-    const t = this.track; const o = await this.oracle().catch(() => null); const opens = await this.openPositions(15000).catch(() => this.posCache.list); // on demand only (getProgramAccounts is the costliest RPC call; keep the Helius free tier in mind)
+    const t = this.track; const o = await this.oracle().catch(() => null);
+    // Same source of truth as the switch lock: position PDAs of watched wallets (not a cached empty GPA).
+    const opens = await this.openPositions(5000).catch(() => this.posCache.list || []);
     const poolUsd = o ? scaledToUsd(o.price) : scaledToUsd(this.target);
-    if (!t) return { ok: true, mode: 'off', mint: null, oracleUsd: poolUsd, synced: true, openPositions: opens.length, devnetMapped: true };
+    if (!t) return { ok: true, mode: 'off', mint: null, oracleUsd: poolUsd, synced: true, openPositions: opens.length, openOwners: opens.map(r => r.owner), devnetMapped: true };
     const target = t.targetUsd || scaledToUsd(this.target); const mode = t.mode || 'live';
     const stale = !t.marketAt || now() - t.marketAt > T.STALE_MS;
     return { ok: true, mode, mint: t.mint, symbol: t.symbol, name: t.name, pairAddress: t.pairAddress, priceUsd: t.marketUsd, marketUsd: t.marketUsd, targetUsd: target, oracleUsd: poolUsd,
       marketCap: t.anchorMarketCap > 0 && t.anchorPoolUsd > 0 ? t.anchorMarketCap * poolUsd / t.anchorPoolUsd : null,
       supply: t.anchorMarketCap > 0 && t.anchorPoolUsd > 0 ? t.anchorMarketCap / t.anchorPoolUsd : null,
-      synced: Math.abs(poolUsd - target) / Math.max(poolUsd, target) < 0.01, openPositions: opens.length, updatedAt: t.marketAt || null,
+      synced: Math.abs(poolUsd - target) / Math.max(poolUsd, target) < 0.01, openPositions: opens.length, openOwners: opens.map(r => r.owner), updatedAt: t.marketAt || null,
       poller: mode === 'live', devnetMapped: true, scaleK: t.anchorPoolUsd / t.anchorLiveUsd, anchorPoolUsd: t.anchorPoolUsd, anchorLiveUsd: t.anchorLiveUsd,
       changePct: t.marketUsd ? (t.marketUsd / t.anchorLiveUsd - 1) * 100 : null, feedStale: mode === 'live' && stale, holdReason: t.holdReason || null, catchingUp: !!t.catchingUp, limited: !!t.limited };
   }
@@ -275,7 +324,7 @@ export class Keeper extends DurableObject {
     }
     const mint = String((j && j.mint) || '').trim();
     if (!isAddr(mint)) throw err('a valid token mint is required', 400);
-    this.posCache.t = 0; const opens = await this.openPositions();
+    this.posCache.t = 0; const opens = await this.openPositions(0, { discover: true });
     if (opens.length && cur && cur.mint !== mint) throw err('A short is already open on ' + (cur.symbol || cur.mint) + '. Close it before switching the pool to another token.', 409, { code: 'open-short', tracked: { mint: cur.mint, symbol: cur.symbol, name: cur.name, pairAddress: cur.pairAddress }, openPositions: opens.length });
     if (opens.length && !cur) throw err('A short is already open on the test MEME at its manual price. Close it before switching the pool to a live token.', 409, { code: 'open-short', tracked: { mint: null, symbol: 'MEME' }, openPositions: opens.length });
     if (cur && cur.mint === mint && (cur.mode || 'live') === 'live') return this.trackStatus();
@@ -327,6 +376,7 @@ export class Keeper extends DurableObject {
   // -- desk + faucet
   async swap({ owner, side, amount }) {
     if (!isAddr(owner)) throw err('bad wallet address', 400);
+    await this.watchOwner(owner);
     try { amount = BigInt(amount); } catch (e) { throw err('bad amount', 400); }
     if (amount <= 0n || amount > 10n ** 14n) throw err('bad amount', 400);
     let o = await this.oracle(true);
@@ -347,6 +397,7 @@ export class Keeper extends DurableObject {
   }
   async faucet({ owner }) {
     if (!isAddr(owner)) throw err('bad wallet address', 400);
+    await this.watchOwner(owner);
     let pkb; try { pkb = S.pk(owner); } catch (e) { throw err('bad wallet address', 400); }
     if (!S.isOnCurve(pkb)) throw err('that is not a wallet address', 400);
     const t = now(); const st = this.ctx.storage;

@@ -1,5 +1,8 @@
 # meme-trader-devnet Worker (Cloudflare Workers Free plan, devnet only)
 
+## Open-short count (2026-12-06)
+`GET /test/track-token` used to report `openPositions: 0` while a short was open. Cause: status cached an empty `getProgramAccounts` result for 15 s (that RPC can return an empty set under load), and a new short was not in `lastOpens` yet so the PDA fallback had nothing to check. The coin-switch lock busted that cache, so it could see the short when status did not.
+Fix: status now uses the same PDA `getMultipleAccounts` check as the lock, against a watch list (wallets from the desk/faucet, last known opens, and `KNOWN_OWNERS`). Empty GPA results never wipe the watch list. GPA is only a discovery fallback (on a coin switch, or at most once a minute if the watch list is empty). Status also returns `openOwners`.
 ## Design
 - `src/index.js` — Worker entry: CORS, `/rpc` proxy, a once-a-minute cron watchdog; everything else goes to one
   Durable Object (`Keeper`, SQLite-backed, the only kind the Free plan allows).
