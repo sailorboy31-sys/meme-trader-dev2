@@ -129,6 +129,8 @@
     6043: ["StablePriceOlderThanLast", "Stablecoin price is older than one this pool already used"],
     6044: ["PriceChangeLocked", "Price-setting change is timelocked: wait for the delay after propose_*"],
     6045: ["PriceChangeNeedsProposal", "A withdrawal delay is set: propose this price-setting change and apply it after the delay"],
+    // v2.1.4
+    6046: ["OverrideNotCancellable", "This is an admin override after a guardian veto: only the admin can cancel it"],
   };
   // v2.1.2: default liquidation confidence cap (bps) when the pool's liq_max_conf_bps is 0.
   const DEFAULT_LIQ_MAX_CONF_BPS = 500;
@@ -147,6 +149,7 @@
     StablePriceOlderThanLast: 'Someone already used a newer stablecoin price. Fetch the latest update and retry.',
     PriceChangeLocked: 'Price-setting changes wait the same delay as admin withdrawals. Apply it after the unlock time.',
     PriceChangeNeedsProposal: 'This pool has a withdrawal delay: propose the price-setting change (propose_*) and apply it after the delay.',
+    OverrideNotCancellable: 'The guardian already vetoed this change once; the admin re-proposed it as an override (2x the delay). Only the admin can cancel it now.',
     MissingPriceUpdate: 'This pool uses the Pyth oracle: the transaction must include a Pyth price update.',
     PythConfidenceTooWide: 'Pyth reports a very uncertain price right now (wide confidence). Try again shortly.',
     PythPriceOlderThanLast: 'Someone already used a newer Pyth price. Fetch the latest update and retry.',
@@ -400,6 +403,8 @@
   const ixSetStableOracle = (a, admin, st) => adminOnly(a, admin, 'set_stable_oracle', encStable(st));
   // ---- v2.1.3: timelocked price-setting changes (propose -> wait withdraw_delay -> apply; guardian/admin cancel) ----
   const PC_PRICE_AUTHORITY = 1, PC_ORACLE = 2, PC_LIQ_CONF_CAP = 4, PC_STABLE_ORACLE = 8, PC_PRICE_AGES = 16, PC_ALL = 31;
+  // v2.1.4 guardian veto -> admin override bits (with the PC_* bits) in pool.guardianVetoed / pool.overridePending
+  const GV_ADMIN = 32, GV_GUARDIAN = 64, GV_WITHDRAW = 128;
   const pendingPriceAddress = a => pda(a.programId, [Buf.from('pending_price'), new PublicKey(a.pool).toBuffer()]);
   const proposeIx = (a, admin, name, body) => new TransactionInstruction({ programId: a.programId, data: data(name, body),
     keys: [m(admin, 1, 1), m(a.pool, 1), m(pendingPriceAddress(a), 1), m(SystemProgram.programId)] });
@@ -451,7 +456,7 @@
     // v2.1 fields (appended; a not-yet-migrated v2.0 account reads as all-off)
     let guardian = PublicKey.default, paused = 0, withdrawDelay = 0, pendingWithdrawKind = 0, pendingWithdrawAmount = 0n, pendingWithdrawUnlock = 0n;
     let stable = { feedId: '00'.repeat(32), maxDepegBps: 0, maxAge: 0, maxConfBps: 0 };
-    let pendingAdminUnlock = 0n, pendingGuardian = PublicKey.default, pendingGuardianUnlock = 0n, liqMaxConfBps = 0, stableUpdatedAt = 0n, pendingPriceChanges = 0;
+    let pendingAdminUnlock = 0n, pendingGuardian = PublicKey.default, pendingGuardianUnlock = 0n, liqMaxConfBps = 0, stableUpdatedAt = 0n, pendingPriceChanges = 0, guardianVetoed = 0, overridePending = 0;
     const layout = d.length >= POOL_LEN_V21 ? 'v2.1' : 'v2.0';
     if (layout === 'v2.1') {
       guardian = pk(); paused = Number(u(1)); withdrawDelay = Number(u(4)); pendingWithdrawKind = Number(u(1)); pendingWithdrawAmount = u(8);
@@ -463,6 +468,7 @@
       pendingGuardian = pk(); pendingGuardianUnlock = rdI64(d, o); o += 8;
       liqMaxConfBps = Number(u(2)); stableUpdatedAt = rdI64(d, o); o += 8;
       pendingPriceChanges = Number(u(1)); // v2.1.3
+      guardianVetoed = Number(u(1)); overridePending = Number(u(1)); // v2.1.4 (0 on older programs)
     }
     const liqConfCapBps = Math.max(liqMaxConfBps || DEFAULT_LIQ_MAX_CONF_BPS, oracle.pythMaxConfBps);
     stable.enabled = /[1-9a-f]/.test(stable.feedId);
@@ -470,7 +476,7 @@
       borrowCap, positionBorrowCap, borrowIndex, interestRemainder, totalDebtShares, availableLiquidity, lastAccrual, bump, totalReserves, badDebt,
       layout, needsMigration: layout === 'v2.0', guardian, paused, borrowPaused: (paused & PAUSE_BORROW) !== 0, withdrawDelay,
       pendingWithdrawKind, pendingWithdrawAmount, pendingWithdrawUnlock, stable,
-      pendingAdminUnlock, pendingGuardian, pendingGuardianUnlock, guardianChangePending: pendingGuardianUnlock !== 0n, liqMaxConfBps, liqConfCapBps, stableUpdatedAt, pendingPriceChanges };
+      pendingAdminUnlock, pendingGuardian, pendingGuardianUnlock, guardianChangePending: pendingGuardianUnlock !== 0n, liqMaxConfBps, liqConfCapBps, stableUpdatedAt, pendingPriceChanges, guardianVetoed, overridePending };
   }
   function decodePosition(d) {
     if (!d) return null;
@@ -539,12 +545,13 @@
   // Adapter interface: { name, testOnly, async swapTx({owner, side:'sell'|'buy', amount}) -> {tx: Transaction, inAmount, outAmount, inMint, outMint, venue} }
   //   side 'sell': exact-in `amount` of the borrow token (meme) -> collateral token (USDC)
   //   side 'buy' : exact-out `amount` of the borrow token, paid in collateral token
-  function testDeskAdapter(deskUrl, fetchImpl) {
+  // v2.1.4: opts.pool tells a multi-pool desk (the devnet Worker) which pool's price to use.
+  function testDeskAdapter(deskUrl, fetchImpl, opts = {}) {
     const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
     return {
       name: 'Test swap desk (localnet/devnet only — NOT a real market)', testOnly: true,
       async swapTx({ owner, side, amount }) {
-        const r = await f(deskUrl.replace(/\/$/, '') + '/desk/swap', { method: 'POST', headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' }, body: JSON.stringify({ owner: owner.toString(), side, amount: amount.toString() }) });
+        const r = await f(deskUrl.replace(/\/$/, '') + '/desk/swap', { method: 'POST', headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' }, body: JSON.stringify({ owner: owner.toString(), side, amount: amount.toString(), ...(opts.pool ? { pool: String(opts.pool) } : {}) }) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw Error('Swap desk: ' + (j.error || r.status));
         const tx = Transaction.from(Buf.from(j.tx, 'base64'));
@@ -999,5 +1006,7 @@
     DEFAULT_LIQ_MAX_CONF_BPS, ixProposeAdmin, ixAcceptAdmin, ixCancelAdminChange, ixApplyGuardian, ixCancelGuardianChange, ixSetLiquidationConfCap,
     // v2.1.3
     PC_PRICE_AUTHORITY, PC_ORACLE, PC_LIQ_CONF_CAP, PC_STABLE_ORACLE, PC_PRICE_AGES, PC_ALL, pendingPriceAddress,
-    ixProposePriceAuthority, ixProposeOracle, ixProposeLiquidationConfCap, ixProposeStableOracle, ixProposePriceAges, ixApplyPriceChange, ixCancelPriceChange };
+    ixProposePriceAuthority, ixProposeOracle, ixProposeLiquidationConfCap, ixProposeStableOracle, ixProposePriceAges, ixApplyPriceChange, ixCancelPriceChange,
+    // v2.1.4
+    GV_ADMIN, GV_GUARDIAN, GV_WITHDRAW };
 });

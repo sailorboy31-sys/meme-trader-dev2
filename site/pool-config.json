@@ -16,5 +16,18 @@
     "servicesUrl": "https://meme-trader-devnet.sailorboy-memetrader.workers.dev",
     "testOnly": true,
     "rpcFallback": "https://meme-trader-devnet.sailorboy-memetrader.workers.dev/rpc"
+  },
+  "devnetPyth": {
+    "pool": "5waKi3136mbzxSPcbosGZLDaqKMkNzxLS3dDCjNJtEx3",
+    "borrowMint": "pEibSc56gdVrTCmg1Dz7htd7wkwimZ6uptHtzvnDVE5",
+    "price": "4yPxpBMxD9Ps9wgLyrSvut4r1rPa96B4BfWJ5GMSvVsN",
+    "oracle": "pyth",
+    "pythAccount": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+    "pythFeedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+    "borrowSymbol": "SOL",
+    "poolKind": "pyth",
+    "ltvLabel": "35%",
+    "liqLabel": "45%",
+    "testOnly": true
   }
 }

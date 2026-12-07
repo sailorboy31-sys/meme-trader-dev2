@@ -66,6 +66,20 @@ export function tokenTransferIx(src, dst, authority, amount) {
   return { programId: TOKEN_PROGRAM, data: cat(Uint8Array.of(3), u64le(amount)), keys: [meta(src, 1), meta(dst, 1), meta(authority, 0, 1)] };
 }
 const UPDATE_PRICE = Uint8Array.from([61, 34, 117, 155, 75, 34, 123, 208]);
+// v2.1.4 devnet: permissionless refresh_price for a Pyth-mode pool (pool w, price w, PriceUpdateV2 account ro).
+const REFRESH_PRICE = Uint8Array.from([253, 61, 142, 248, 9, 32, 158, 32]);
+export function refreshPriceIx(programId, pool, priceAcc, priceUpdate) {
+  return { programId: pk(programId), data: REFRESH_PRICE.slice(), keys: [meta(pool, 1), meta(priceAcc, 1), meta(priceUpdate)] };
+}
+// Pyth receiver PriceUpdateV2: 8 disc + 32 write authority + verification (tag 0 Partial{u8} = 2 bytes, 1 Full = 1 byte)
+// + feed id 32 + price i64 + conf u64 + expo i32 + publish_time i64.
+export function decodePriceUpdateV2(d) {
+  let o = 8 + 32; const tag = d[o]; o += tag === 0 ? 2 : 1;
+  let feedId = ''; for (let i = 0; i < 32; i++) feedId += d[o + i].toString(16).padStart(2, '0'); o += 32;
+  const price = rdI64(d, o); o += 8; const conf = rdU(d, o, 8); o += 8;
+  const e = Number(rdU(d, o, 4)); const expo = e >= 2 ** 31 ? e - 2 ** 32 : e; o += 4;
+  return { full: tag === 1, feedId, price, conf, expo, publishTime: rdI64(d, o) };
+}
 export function updatePriceIx(programId, pool, priceAcc, priceAuthority, price) {
   return { programId: pk(programId), data: cat(UPDATE_PRICE, u128le(price)), keys: [meta(priceAuthority, 0, 1), meta(pool), meta(priceAcc, 1)] };
 }

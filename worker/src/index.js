@@ -5,11 +5,17 @@
 //   - test swap desk at the pool oracle price +/- 0.30%, test USDC faucet (1,000 per request, 5/wallet/day)
 // The Worker in front routes HTTP to the DO, answers CORS, and proxies JSON-RPC to devnet (fallback for the app).
 // Signing keys are Worker SECRETS (PRICE_AUTHORITY_KEY, FAUCET_KEY, DESK_KEY). None of them is the pool admin.
+// v2.1.4 (2026-12-07): optional second, PYTH-BACKED pool (PYTH_POOL): the price comes from the real Pyth SOL/USD feed
+// (devnet sponsored PriceUpdateV2 account, posted by Pyth; no Hermes key needed). The Worker calls the permissionless
+// refresh_price every PYTH_REFRESH_MS (fee paid by the price-authority key, which can NOT set prices on a Pyth pool)
+// and the test desk prices that pool's token from the same Pyth account. The manual pool above is unchanged.
 import { DurableObject } from 'cloudflare:workers';
 import * as S from './solana-lite.js';
 import * as T from './track-core.js';
 
 const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const PYTH_RECEIVER = 'rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ';
+const PYTH_DESK_MAX_AGE = 60; // seconds: the desk refuses to quote the Pyth pool on an older price
 const POSITION_DISC = [170, 188, 143, 228, 122, 64, 247, 208];
 const PRICE_DISC = [85, 228, 226, 113, 218, 91, 116, 92];
 const SCALE = 1000000000n, BPS = 10000n, FEE_BPS = 30n;
@@ -45,7 +51,7 @@ export default {
     let res;
     try {
       if (url.pathname === '/rpc') res = await rpcProxy(req, env);
-      else if (url.pathname === '/' && req.method === 'GET') res = json(200, { ok: true, service: 'meme-trader devnet services (test tokens only)', endpoints: ['/health', '/status', '/test/price', '/test/track-token', '/price/refresh', '/faucet', '/desk/swap', '/rpc'] });
+      else if (url.pathname === '/' && req.method === 'GET') res = json(200, { ok: true, service: 'meme-trader devnet services (test tokens only)', endpoints: ['/health', '/status', '/pyth/status', '/test/price', '/test/track-token', '/price/refresh', '/faucet', '/desk/swap', '/rpc'] });
       else {
         const stub = env.KEEPER.get(env.KEEPER.idFromName('main'));
         const h = new Headers(req.headers); h.set('x-client-ip', req.headers.get('CF-Connecting-IP') || '?');
@@ -108,6 +114,19 @@ export class Keeper extends DurableObject {
     this.priceAcc = await S.findPda([new TextEncoder().encode('price'), S.pk(cfg.pool)], cfg.programId);
     this.deskAtas = { [cfg.collateralMint]: await S.ata(this.deskKey.address, cfg.collateralMint), [cfg.borrowMint]: await S.ata(this.deskKey.address, cfg.borrowMint) };
     this.faucetAta = await S.ata(this.faucetKey.address, cfg.collateralMint);
+    // v2.1.4: optional Pyth-backed pool (same program, same test USDC collateral, its own borrow token)
+    this.pyth = null;
+    if (e.PYTH_POOL) {
+      const y = { pool: e.PYTH_POOL, borrowMint: e.PYTH_BORROW_MINT, feedAccount: e.PYTH_FEED_ACCOUNT, feedId: String(e.PYTH_FEED_ID || '').toLowerCase(), symbol: e.PYTH_SYMBOL || 'SOL' };
+      for (const k of ['pool', 'borrowMint', 'feedAccount']) if (!isAddr(y[k])) throw Error('PYTH config var missing: ' + k);
+      if (!/^[0-9a-f]{64}$/.test(y.feedId)) throw Error('PYTH_FEED_ID must be 64 hex chars');
+      y.borrowDecimals = Number(e.PYTH_BORROW_DECIMALS || 9); y.collateralDecimals = Number(e.COLLATERAL_DECIMALS || 6);
+      y.refreshMs = Math.max(10000, Number(e.PYTH_REFRESH_MS || 30000));
+      y.priceAcc = await S.findPda([new TextEncoder().encode('price'), S.pk(y.pool)], cfg.programId);
+      y.last = { at: 0, sig: null, publishTime: null, error: null }; y.stats = { refreshes: 0, skipped: 0, fails: 0 };
+      this.deskAtas[y.borrowMint] = await S.ata(this.deskKey.address, y.borrowMint);
+      this.pyth = y;
+    }
     this.ignore = new Set(String(e.IGNORE_OWNERS || '').split(',').map(s => s.trim()).filter(Boolean));
     this.knownOwners = String(e.KNOWN_OWNERS || '').split(',').map(s => s.trim()).filter(Boolean);
     const st = this.ctx.storage;
@@ -180,6 +199,53 @@ export class Keeper extends DurableObject {
       this.oracleCache = null; return this.lastPost;
     })().finally(() => { this.posting = null; });
     return this.posting;
+  }
+
+  // -- v2.1.4 Pyth-backed pool
+  async pythQuote() {
+    const y = this.pyth; if (!y) throw err('no Pyth pool configured', 404);
+    const r = await this.rpc('getMultipleAccounts', [[y.feedAccount, S.b58encode(S.CLOCK_SYSVAR)], { encoding: 'base64', commitment: 'confirmed' }]);
+    const [fi, ci] = r.value;
+    if (!fi) throw err('Pyth price account not found', 503);
+    if (fi.owner !== PYTH_RECEIVER) throw err('Pyth price account is not owned by the Pyth receiver', 503);
+    const q = S.decodePriceUpdateV2(S.unb64(fi.data[0]));
+    if (q.feedId !== y.feedId) throw err('Pyth feed id mismatch', 503);
+    if (!q.full) throw err('Pyth update is not fully verified', 503);
+    const clock = S.rdI64(S.unb64(ci.data[0]), 32);
+    q.age = Number(clock - q.publishTime);
+    q.usd = Number(q.price) * 10 ** q.expo;
+    q.confBps = Number(q.conf) * 10000 / Number(q.price);
+    // pool price (borrow base units per collateral base unit, x1e9), mirrors convert_feed_price(invert=true)
+    const e = y.borrowDecimals - y.collateralDecimals + 9 - q.expo;
+    if (q.price <= 0n || e < 0 || e > 38) throw err('Pyth price out of range', 503);
+    q.poolPrice = 10n ** BigInt(e) / q.price;
+    return q;
+  }
+  async tickPyth() {
+    const y = this.pyth; if (!y || this.lowSol || now() - y.last.at < y.refreshMs) return;
+    y.last.at = now();
+    let q; try { q = await this.pythQuote(); } catch (e) { y.last.error = String(e.message).slice(0, 160); y.stats.fails++; return; }
+    if (y.last.publishTime != null && q.publishTime <= BigInt(y.last.publishTime)) { y.stats.skipped++; return; } // nothing newer to record
+    if (q.age > 60) { y.last.error = 'Pyth feed is ' + q.age + ' s old; not refreshing'; y.stats.skipped++; return; }
+    try {
+      const bh = await this.blockhash(25000);
+      const tx = await S.buildTx(this.priceKey.address, [S.refreshPriceIx(this.cfg.programId, y.pool, y.priceAcc, y.feedAccount)], bh.blockhash, [this.priceKey]);
+      if (this.dryrun) {
+        const sim = await this.rpc('simulateTransaction', [S.b64(tx.bytes), { encoding: 'base64', sigVerify: true, commitment: 'confirmed' }]);
+        if (sim.value.err) throw Error('dry-run simulate failed: ' + JSON.stringify(sim.value.err));
+        y.last = { ...y.last, sig: 'dryrun:' + tx.signature, publishTime: q.publishTime.toString(), usd: q.usd, error: null }; return;
+      }
+      const sig = await this.sendTx(tx.bytes); await this.confirm(sig, 15000);
+      y.last = { ...y.last, sig, publishTime: q.publishTime.toString(), usd: q.usd, confirmedAt: now(), error: null }; y.stats.refreshes++;
+    } catch (e) { y.last.error = String(e.message).slice(0, 160); y.stats.fails++; console.log('pyth refresh failed:', y.last.error); }
+  }
+  async pythStatus() {
+    const y = this.pyth; if (!y) return { ok: false, error: 'no Pyth pool configured' };
+    const q = await this.pythQuote().catch(e => ({ error: String(e.message).slice(0, 160) }));
+    return { ok: !q.error, pool: y.pool, oracle: 'pyth', feed: y.symbol + '/USD', feedId: y.feedId, feedAccount: y.feedAccount, borrowMint: y.borrowMint,
+      usd: q.usd ?? null, ageSeconds: q.age ?? null, confBps: q.confBps != null ? Number(q.confBps.toFixed(3)) : null, publishTime: q.publishTime != null ? new Date(Number(q.publishTime) * 1000).toISOString() : null,
+      feedError: q.error || null, refreshEveryMs: y.refreshMs, lastRefreshSig: y.last.sig, lastRefreshAt: y.last.confirmedAt ? new Date(y.last.confirmedAt).toISOString() : null,
+      lastRefreshError: y.last.error, refreshes: y.stats.refreshes, skipped: y.stats.skipped, fails: y.stats.fails, lowSol: this.lowSol };
   }
 
   // -- live coin
@@ -366,6 +432,7 @@ export class Keeper extends DurableObject {
         this.tickBusy = true;
         try {
           await this.tickTrack().catch(e => console.log('track tick error', String(e.message).slice(0, 160)));
+          await this.tickPyth().catch(e => console.log('pyth tick error', String(e.message).slice(0, 160)));
           if (now() - this.lastPost.at >= this.heartbeatMs && !this.lowSol) await this.postPrice(true, 12000).catch(e => console.log('heartbeat failed:', String(e.message).slice(0, 160)));
         } finally { this.tickBusy = false; }
       }
@@ -374,14 +441,25 @@ export class Keeper extends DurableObject {
   }
 
   // -- desk + faucet
-  async swap({ owner, side, amount }) {
+  async swap({ owner, side, amount, pool }) {
     if (!isAddr(owner)) throw err('bad wallet address', 400);
-    await this.watchOwner(owner);
     try { amount = BigInt(amount); } catch (e) { throw err('bad amount', 400); }
-    if (amount <= 0n || amount > 10n ** 14n) throw err('bad amount', 400);
-    let o = await this.oracle(true);
-    if (o.age > 10) { await this.postPrice(true); o = await this.oracle(true); }
-    const price = o.price; const c = this.cfg;
+    if (amount <= 0n || amount > 10n ** 17n) throw err('bad amount', 400);
+    let o, c;
+    if (pool && this.pyth && pool === this.pyth.pool) {
+      // v2.1.4: Pyth-backed pool: desk price = Pyth mid price (no keeper price involved)
+      const q = await this.pythQuote();
+      if (q.age > PYTH_DESK_MAX_AGE) throw err('the Pyth ' + this.pyth.symbol + '/USD price is ' + q.age + ' s old; try again in a few seconds', 503);
+      o = { price: q.poolPrice, age: q.age }; c = { collateralMint: this.cfg.collateralMint, borrowMint: this.pyth.borrowMint };
+    } else {
+      if (pool && pool !== this.cfg.pool) throw err('unknown pool for this desk', 400);
+      if (amount > 10n ** 14n) throw err('bad amount', 400);
+      await this.watchOwner(owner);
+      o = await this.oracle(true);
+      if (o.age > 10) { await this.postPrice(true); o = await this.oracle(true); }
+      c = this.cfg;
+    }
+    const price = o.price;
     let inMint, outMint, inAmount, outAmount;
     if (side === 'sell') { inMint = c.borrowMint; outMint = c.collateralMint; inAmount = amount; outAmount = amount * SCALE / price * (BPS - FEE_BPS) / BPS; }
     else if (side === 'buy') { inMint = c.collateralMint; outMint = c.borrowMint; outAmount = amount; inAmount = ceilDiv(ceilDiv(amount * SCALE, price) * (BPS + FEE_BPS), BPS); }
@@ -426,7 +504,8 @@ export class Keeper extends DurableObject {
       if (url.pathname === '/_wake') return json(200, { ok: true });
       await this.ensureNetwork();
       if (req.method === 'GET') {
-        if (url.pathname === '/health') return json(200, { ok: true, network: 'devnet', pool: this.cfg.pool, dryrun: this.dryrun });
+        if (url.pathname === '/health') return json(200, { ok: true, network: 'devnet', pool: this.cfg.pool, pythPool: this.pyth ? this.pyth.pool : null, dryrun: this.dryrun });
+        if (url.pathname === '/pyth/status') return json(200, await this.pythStatus());
         if (url.pathname === '/test/price') return json(200, { usd: scaledToUsd(this.target), min: MIN_USD, max: MAX_USD, devnetTest: true });
         if (url.pathname === '/status') { const o = await this.oracle(true); return json(200, { oracleAgeSeconds: o.age, oracleUsd: scaledToUsd(o.price), lastPost: this.lastPost.at ? new Date(this.lastPost.at).toISOString() : null, lastPostConfirmed: !!this.lastPost.confirmed, tickMs: this.tickMs, heartbeatMs: this.heartbeatMs, postsSinceStart: this.stats.posts, failsSinceStart: this.stats.fails, since: new Date(this.stats.since).toISOString(), lowSol: this.lowSol, dryrun: this.dryrun, priceAuthority: this.priceKey.address, faucet: this.faucetKey.address, desk: this.deskKey.address }); }
         if (url.pathname === '/test/track-token') return json(200, await this.trackStatus());

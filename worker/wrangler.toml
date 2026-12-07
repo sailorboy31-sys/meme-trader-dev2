@@ -34,3 +34,12 @@ TICK_MS = "5000"        # keeper loop (live-coin check) every 5 s
 HEARTBEAT_MS = "15000"  # price heartbeat every 15 s (pool staleness window is 30 s)
 # RPC_URL = ""          # optional private devnet RPC (e.g. Helius free devnet key) - set as a secret if it has a key
 DRYRUN_NO_POST = "0"
+# v2.1.4: second, PYTH-BACKED devnet pool (real Pyth SOL/USD sponsored feed; no keeper sets its price)
+PYTH_POOL = "5waKi3136mbzxSPcbosGZLDaqKMkNzxLS3dDCjNJtEx3"
+PYTH_BORROW_MINT = "pEibSc56gdVrTCmg1Dz7htd7wkwimZ6uptHtzvnDVE5"   # test SOL (devnet, 9 dp)
+PYTH_FEED_ACCOUNT = "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE" # Pyth sponsored SOL/USD PriceUpdateV2 (devnet)
+PYTH_FEED_ID = "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d"
+PYTH_SYMBOL = "SOL"
+PYTH_BORROW_DECIMALS = "9"
+COLLATERAL_DECIMALS = "6"
+PYTH_REFRESH_MS = "30000"   # permissionless refresh_price every 30 s

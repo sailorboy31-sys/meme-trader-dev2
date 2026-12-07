@@ -218,6 +218,10 @@
   <div class="panel" id="poolPanel">
     <div class="panel-header">Pool Short <span id="poolNetBadge" class="test-badge">LOCALNET · TEST</span></div>
     <div class="order-form">
+      <div id="poolPickRow" class="hidden" style="margin-bottom:0.5rem;"><select id="poolPick" class="net-select" style="width:100%;" onchange="pickDevnetPool(this.value)">
+        <option value="manual">Pool: Demo MEME · follows a top-gainer coin (manual keeper price)</option>
+        <option value="pyth">Pool: test SOL · REAL Pyth SOL/USD oracle price</option></select></div>
+      <div id="pythPoolNote" class="pool-msg info hidden" style="margin-bottom:0.5rem;"></div>
       <div id="poolTradeNote" class="wallet-info" style="margin-bottom:0.5rem;">Click a token in Search or Gainers to trade it at its live price. With no token selected, shorts fill at the test MEME oracle.</div>
       <div id="poolNetStatus" class="wallet-info" style="margin-bottom:0.5rem;">Loading pool…</div>
       <div id="hostedNote" class="pool-msg info hidden" style="margin-bottom:0.5rem;"><strong>DEVNET TEST (test tokens).</strong> A short here = deposit test USDC as collateral, borrow test MEME from the pool, and sell it to the test desk for USDC. Close Short buys the MEME back from the desk, repays the loan and withdraws your collateral. If the test MEME price falls you end with more USDC than you started with; if it rises, less. There is no real market on devnet: the desk is a scripted counterparty at the pool price ±0.30%. <strong>Pick a coin from Gainers (or Search) and the test MEME follows that coin’s live % moves</strong> (starting from the current pool price, so nothing jumps); the choice is locked while a short is open. Set / Drop / Pump below pause tracking. Each step is a Phantom approval.</div>
@@ -240,7 +244,7 @@
       </div>
       <div id="poolWallet" class="wallet-info" style="margin-bottom:0.5rem;"></div>
       <div class="row"><label>Collateral to deposit (<span class="collSym">USDC</span>)</label><input type="number" id="shortCollateral" value="100" min="0" step="10" oninput="poolPreview()"></div>
-      <div class="row"><label>Borrow up to (% LTV of collateral, pool max <span id="poolMaxLtv">65</span>%)</label><input type="number" id="shortLtv" value="50" min="1" max="65" step="1" oninput="poolPreview()"></div>
+      <div class="row"><label>Borrow up to (% LTV of collateral, pool max <span id="poolMaxLtv">35</span>%)</label><input type="number" id="shortLtv" value="25" min="1" max="35" step="1" oninput="poolPreview()"></div>
       <div id="shortPreview" class="wallet-info" style="margin-bottom:0.4rem;"></div>
       <div class="order-type-tabs" id="openOrderTabs">
         <button type="button" id="openMktBtn" class="secondary active-tf" onclick="setPoolOpenType('market')">Market</button>
@@ -1029,6 +1033,25 @@ const NETWORKS = JSON.parse(document.getElementById('networkConfig').textContent
 const qs = new URLSearchParams(location.search);
 let network = 'localnet';
 let poolSess = null, poolState = null, poolBusy = false, poolTimer = null, poolCfgLoaded = false;
+const DEVNET_POOLS = {}; // v2.1.4: { manual, pyth } pool configs for devnet
+function isPythPool() { return network === 'devnet' && NETWORKS.devnet && NETWORKS.devnet.poolKind === 'pyth'; }
+function pickDevnetPool(kind) {
+  if (!DEVNET_POOLS[kind] || network !== 'devnet') return;
+  if (poolBusy) { poolNotify('error', 'Wait for the current pool step to finish before switching pools.'); syncPoolPick(); return; }
+  const keep = { rpc: NETWORKS.devnet.rpc, rpcFallback: NETWORKS.devnet.rpcFallback };
+  NETWORKS.devnet = { ...DEVNET_POOLS[kind], ...Object.fromEntries(Object.entries(keep).filter(([, v]) => v)) };
+  safeStorage.setItem('mtp_devnet_pool', kind);
+  currentTrack = null; poolSess = null; poolState = null;
+  applyNetwork();
+  if (kind === 'manual') refreshTrack();
+  try { syncTrackUi(); } catch (e) {}
+  poolNotify('info', kind === 'pyth' ? 'Switched to the Pyth-backed pool: test SOL at the real Pyth SOL/USD price.' : 'Switched to the demo MEME pool (follows a top-gainer coin).');
+}
+function syncPoolPick() {
+  const row = document.getElementById('poolPickRow'), sel = document.getElementById('poolPick');
+  if (row) row.classList.toggle('hidden', !(network === 'devnet' && DEVNET_POOLS.pyth));
+  if (sel) sel.value = isPythPool() ? 'pyth' : 'manual';
+}
 const POOL_FEE_BPS = 30n; // test desk fee, used for P&L estimates only
 // ngrok's free plan serves a browser warning page unless this header is present.
 // Harmless on localhost / e2e. After the user clicks past the warning once, fetches still work.
@@ -1079,6 +1102,12 @@ async function loadPoolConfigFile() {
     if (r.ok) {
       const j = await r.json();
       for (const k of ['localnet', 'devnet']) if (j[k]) { const { poolEnabled, ...rest } = j[k]; NETWORKS[k] = { ...NETWORKS[k], ...rest }; }
+      // v2.1.4: devnet has two pools. 'manual' = demo MEME that follows a top-gainer coin (keeper price);
+      // 'pyth' = test SOL priced by the real Pyth SOL/USD feed (no keeper price). Same program, same test USDC.
+      DEVNET_POOLS.manual = { ...NETWORKS.devnet, poolKind: 'manual' };
+      if (j.devnetPyth && j.devnetPyth.pool) { const { poolEnabled, ...rest } = j.devnetPyth; DEVNET_POOLS.pyth = { ...NETWORKS.devnet, ...rest, poolKind: 'pyth' }; }
+      const want = qs.get('pool') || safeStorage.getItem('mtp_devnet_pool') || 'manual';
+      if (want === 'pyth' && DEVNET_POOLS.pyth) NETWORKS.devnet = { ...DEVNET_POOLS.pyth };
       // j.mainnet is ignored on purpose: mainnet pool features cannot be turned on from a JSON file.
     }
   } catch (e) { /* no config file: pool panel will say so */ }
@@ -1119,14 +1148,22 @@ function applyNetwork() {
   loadInAppWallet();
   // Two gates: the network entry AND the hard code flag for mainnet.
   const enabled = !!n.poolEnabled && (network !== 'mainnet' || PoolClient.MAINNET_POOL_ENABLED);
-  document.getElementById('poolNetBadge').textContent = enabled ? n.label.toUpperCase() + ' · TEST' : 'DISABLED ON MAINNET';
+  document.getElementById('poolNetBadge').textContent = enabled ? n.label.toUpperCase() + (isPythPool() ? ' · PYTH ' + (n.borrowSymbol || 'SOL') + '/USD' : ' · DEMO MEME') + ' · TEST' : 'DISABLED ON MAINNET';
+  syncPoolPick();
+  const pythNote = document.getElementById('pythPoolNote');
+  if (pythNote) {
+    pythNote.classList.toggle('hidden', !isPythPool());
+    if (isPythPool()) pythNote.innerHTML = '<strong>PYTH-BACKED POOL (devnet test tokens).</strong> Borrow token: test ' + escapeHtml(n.borrowSymbol || 'SOL') + ', priced by the <strong>real Pyth ' + escapeHtml(n.borrowSymbol || 'SOL') + '/USD feed</strong> (Pyth’s sponsored devnet price account, verified on-chain by the pool). No keeper sets this price and Set / Drop / Pump do not apply. Max LTV ' + (n.ltvLabel || '35%') + ', liquidation at ' + (n.liqLabel || '45%') + '. The test desk fills at the same Pyth price ±0.30%. Collateral is the same test USDC.';
+  }
   ['openShortBtn', 'closeShortBtn', 'faucetBtn', 'shortCollateral', 'shortLtv', 'closePctPool', 'poolSigner', 'openTrigger', 'closeTrigger', 'openMktBtn', 'openLmtBtn', 'closeMktBtn', 'closeLmtBtn', 'closeStopBtn', 'openTrigPriceBtn', 'openTrigMcBtn', 'closeTrigPriceBtn', 'closeTrigMcBtn'].forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !enabled; });
   document.getElementById('faucetBtn').classList.toggle('hidden', network !== 'devnet');
   const priceCtl = document.getElementById('testPriceCtl');
-  if (priceCtl) priceCtl.classList.toggle('hidden', network !== 'devnet');
+  if (priceCtl) priceCtl.classList.toggle('hidden', network !== 'devnet' || isPythPool());
   const hostedNote = document.getElementById('hostedNote');
-  if (hostedNote) hostedNote.classList.toggle('hidden', false);
-  document.getElementById('swapVenueNote').textContent = enabled
+  if (hostedNote) hostedNote.classList.toggle('hidden', isPythPool());
+  document.getElementById('swapVenueNote').textContent = enabled && isPythPool()
+    ? 'Swap venue: TEST swap desk on DEVNET at the Pyth ' + (n.borrowSymbol || 'SOL') + '/USD price ± 0.30% (scripted counterparty, not a real market). Open Short = deposit test USDC + borrow test ' + (n.borrowSymbol || 'SOL') + ' + sell it to the desk; Close Short = buy it back + repay + withdraw.'
+    : enabled
     ? 'Swap venue: TEST swap desk on DEVNET (scripted counterparty at the pool oracle price ± 0.30%). Not a real market. Open Short = deposit + borrow test MEME + sell it to the desk; Close Short = buy it back + repay + withdraw.'
     : 'Pool features are hard-disabled on mainnet (MAINNET_POOL_ENABLED = false in pool-client.js). Market data and Paper mode still work.';
   if (poolTimer) clearInterval(poolTimer);
@@ -1164,13 +1201,14 @@ function getSession() {
   poolSess = new PoolClient.PoolSession({
     connection: getConnection(), network, config: n,
     signer: signer || { publicKey: null, signTransaction() { throw Error('No wallet'); } },
-    swap: n.swap === 'test-desk' ? PoolClient.testDeskAdapter(servicesUrl()) : PoolClient.jupiterAdapter(),
+    swap: n.swap === 'test-desk' ? PoolClient.testDeskAdapter(servicesUrl(), undefined, { pool: n.pool }) : PoolClient.jupiterAdapter(),
     priceAdapter: makePriceAdapter(n),
     log: m => console.log('[pool]', m),
   });
   poolSess._key = key; poolSess._hasSigner = !!signer;
   poolSess.beforeSign = async (label) => {
     if (!/borrow|withdraw/.test(label || '')) return;
+    if (isPythPool()) return; // Pyth pool: each borrow/withdraw reads the Pyth price account itself
     try { await tunnelFetch(servicesUrl().replace(/\/$/, '') + '/price/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (e) { /* the heartbeat keeper is the fallback */ }
   };
   return poolSess;
@@ -1518,6 +1556,8 @@ let currentTrack = null;
 function devScaleK() { const t = currentTrack; return (t && t.mint && t.mint === selectedMint && t.devnetMapped && t.scaleK > 0) ? t.scaleK : 1; }
 function renderDevTrackBanner() {
   const el = document.getElementById('devTrackBanner'); if (!el) return;
+  if (isPythPool()) { const usd = poolState && poolState.memeUsd, age = poolState && poolState.priceAge; const sym = escapeHtml((NETWORKS.devnet && NETWORKS.devnet.borrowSymbol) || 'SOL');
+    el.innerHTML = '<strong>Pyth-backed pool</strong>: test ' + sym + ' = real Pyth ' + sym + '/USD ' + (usd ? formatPrice(usd) : '…') + (age != null && age >= 0 ? ' (Pyth update ' + age + ' s old)' : '') + '. Gainers/Search only change the chart here; the pool always uses the Pyth price.'; return; }
   const t = currentTrack, usd = poolState && poolState.memeUsd;
   if (!t || !t.mint) { el.innerHTML = '<strong>Test MEME is on a manual price</strong> (' + (usd ? formatPrice(usd) : '…') + '). Tap a coin in <strong>Gainers</strong> or Search and the test MEME will follow that coin’s live price moves (possible only while you have no open short).'; return; }
   const sym = escapeHtml(t.symbol || 'token');
@@ -1773,6 +1813,7 @@ function hideTrackBlock() {
   if (el) { el.classList.add('hidden'); el.innerHTML = ''; }
 }
 async function refreshTrack() {
+  if (isPythPool()) { currentTrack = null; try { syncTrackUi(); } catch (e) {} return null; } // v2.1.4: no tracking on the Pyth pool
   try {
     const r = await tunnelFetch(trackServicesUrl(), { cache: 'no-store' });
     if (!r.ok) return currentTrack;
@@ -1784,6 +1825,7 @@ async function refreshTrack() {
   } catch (e) { return currentTrack; }
 }
 async function postTrackToken(pair, extra) {
+  if (isPythPool()) throw Error('The Pyth-backed pool uses the real Pyth price; pick the demo MEME pool to follow a top-gainer coin.');
   const mint = pair && pair.baseToken && pair.baseToken.address;
   const symbol = (pair && pair.baseToken && (pair.baseToken.symbol || pair.baseToken.name)) || 'TOKEN';
   const priceUsd = Number(pair && pair.priceUsd);
@@ -1831,6 +1873,7 @@ function jumpToTrackedToken() {
 async function maybeTrackSelectedToken(pair) {
   const mint = pair && pair.baseToken && pair.baseToken.address;
   if (!mint) return;
+  if (isPythPool()) { noteChartFollowsPool(pair.baseToken.symbol || ''); return; }
   const st = await refreshTrack();
   const blocked = hasOpenShort() || (st && st.openPositions > 0);
   const current = st && st.mint;
@@ -1869,6 +1912,7 @@ async function waitForOracleSync(timeoutMs) {
   throw Error('Still syncing the pool to ' + formatPrice(target0) + '. Wait a moment and try again.');
 }
 async function ensureTradeAllowed() {
+  if (isPythPool()) return; // v2.1.4: fills at the Pyth price; nothing to sync
   const st = await refreshTrack();
   const viewMint = selectedPair && selectedPair.baseToken && selectedPair.baseToken.address;
   const n = NETWORKS[network] || {};
@@ -1897,6 +1941,7 @@ function noteChartFollowsPool(otherSymbol) {
   const n = NETWORKS[network] || {};
   const sym = n.borrowSymbol || 'MEME';
   const extra = otherSymbol ? (' not ' + otherSymbol + "'s live market price") : '';
+  if (isPythPool()) { poolNotify('info', 'This Pyth-backed pool short fills at the real Pyth ' + sym + '/USD price' + extra + '. Pick the demo MEME pool above to follow a top-gainer coin.'); return; }
   poolNotify('info', 'This pool short fills at the test ' + sym + ' oracle' + extra + '. The chart is switching to Test Pool MEME so the price you trade is the price you see.');
 }
 function syncPoolChartButton() {
@@ -1922,6 +1967,10 @@ function updateEngineNote() {
   const el = document.getElementById('chartEngineNote'); if (!el) return;
   const t = currentTrack;
   const tradeNote = document.getElementById('poolTradeNote');
+  if (isPythPool()) { const sym = (NETWORKS.devnet && NETWORKS.devnet.borrowSymbol) || 'SOL';
+    el.textContent = isPoolChart() ? 'Pool chart · test ' + sym + ' at the real Pyth ' + sym + '/USD price (Pyth-backed pool), refreshed every 2s. Red ↓ entry / add · green ↑ cover.' : 'Live market chart for the selected token. The Pyth-backed pool trades test ' + sym + ' at the Pyth ' + sym + '/USD price, not this token.';
+    if (tradeNote) tradeNote.innerHTML = 'Pyth-backed pool: shorts borrow test <strong>' + sym + '</strong> at the real <strong>Pyth ' + sym + '/USD</strong> price.';
+    return; }
   if (t && t.mint) {
     const sym = t.symbol || 'token';
     const feed = t.mode === 'manual' ? 'Manual price (Set/Drop/Pump paused tracking) — tap Resume live feed to follow the coin again.' : 'The test MEME pool price follows this coin’s live % moves (devnet; posted every few seconds when it moves).';
