@@ -3,10 +3,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-synthetic_short_vault = "26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg"
+synthetic_short_vault = "8PbtAhPFcdFi2sgpHD16sYC4QLM3Awru3h8fWJRG4tYX"
 
 [programs.devnet]
-synthetic_short_vault = "26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg"
+synthetic_short_vault = "8PbtAhPFcdFi2sgpHD16sYC4QLM3Awru3h8fWJRG4tYX"
 
 [provider]
 cluster = "devnet"

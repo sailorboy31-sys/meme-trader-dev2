@@ -1,10 +1,10 @@
 {
   "devnet": {
     "rpc": "https://api.devnet.solana.com",
-    "programId": "26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg",
-    "pool": "",
-    "authority": "",
-    "keeper": "",
+    "programId": "8PbtAhPFcdFi2sgpHD16sYC4QLM3Awru3h8fWJRG4tYX",
+    "pool": "EngQKo5cR9Cw28sjE6oyFXCPbaGB4wr8K8ExXsCgus7W",
+    "authority": "GgDLDkHzymv26wz6CLSennTXRMD6b2V2734CLuLYdpur",
+    "keeper": "2fMVSLNtaqcnuUbrAZZdNaKa6rscRwcjeQ2KfyKWLT4M",
     "usdcMint": "8L97jbAcXFcYpCP5a4Kc7LeJ4BYhugDLhhHLVRRBc7nT",
     "servicesUrl": "https://meme-trader-devnet.sailorboy-memetrader.workers.dev",
     "testOnly": true,

@@ -12,7 +12,7 @@ use error::VaultError;
 use math::*;
 use state::*;
 
-declare_id!("26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg");
+declare_id!("8PbtAhPFcdFi2sgpHD16sYC4QLM3Awru3h8fWJRG4tYX");
 
 /// Hard safety flag. This program is for localnet/devnet test tokens only.
 pub const MAINNET_POOL_ENABLED: bool = false;
