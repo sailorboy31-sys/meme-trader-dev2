@@ -1,0 +1,36 @@
+name: Test synthetic-short vault
+on:
+  push:
+    branches: [main, 'cursor/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Safety flags
+        run: |
+          grep -q 'const MAINNET_POOL_ENABLED = false;' site/pool-client.js
+          grep -q 'const MAINNET_POOL_ENABLED = false;' site/synthetic-short-client.js
+          grep -q 'MAINNET_POOL_ENABLED: bool = false' programs/synthetic-short-vault/src/lib.rs
+          if grep -rIEl --exclude-dir=vendor --exclude-dir=target '\[ *[0-9]{1,3} *(, *[0-9]{1,3} *){63}\]' site worker keeper programs; then echo 'keypair array found'; exit 1; fi
+      - name: Worker + client unit tests
+        run: |
+          npm install --no-save @solana/web3.js@1.98.4
+          WEB3_PATH=@solana/web3.js node site/test/synthetic-short-client.test.mjs
+          node worker/test/synthetic-price.test.mjs
+      - name: Keeper unit tests
+        working-directory: keeper
+        run: |
+          npm install
+          npm test
+      - uses: dtolnay/rust-toolchain@stable
+      - name: OpenSSL headers for host tests
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Rust math tests
+        run: cargo test -p synthetic-short-vault --lib --locked

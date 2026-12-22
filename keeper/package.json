@@ -1,0 +1,14 @@
+{
+  "name": "synthetic-short-keeper",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types src/index.ts",
+    "dry-run": "DRY_RUN=1 node --experimental-strip-types src/index.ts",
+    "test": "node --experimental-strip-types --test test/prices.test.ts test/twap.test.ts test/safety.test.ts"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "@solana/spl-token": "^0.4.13"
+  }
+}
