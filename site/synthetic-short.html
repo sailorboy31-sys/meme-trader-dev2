@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Synthetic Short Pool (Devnet)</title>
+<script src="vendor/solana-web3-1.98.4.iife.min.js"></script>
+<script>window.solanaWeb3 || document.write('<script src="https://unpkg.com/@solana/web3.js@1.98.4/lib/index.iife.min.js"><\/script>')</script>
+<script src="synthetic-short-client.js"></script>
+<style>
+  :root { --bg:#07090d; --surface:#0f1219; --card:#161b26; --border:#252b3b; --text:#f0f4f8; --muted:#8b95a8; --green:#10b981; --red:#f43f5e; --blue:#3b82f6; --amber:#f59e0b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.45; }
+  .banner { background:#3b0764; color:#f5d0fe; padding:0.7rem 1rem; text-align:center; font-size:0.82rem; border-bottom:1px solid #6b21a8; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:0.75rem 1rem; background:var(--surface); border-bottom:1px solid var(--border); gap:0.5rem; flex-wrap:wrap; }
+  h1 { font-size:1.05rem; }
+  a { color:#93c5fd; }
+  .layout { padding:0.75rem; display:grid; gap:0.75rem; max-width:1100px; margin:0 auto; }
+  .panel { background:var(--surface); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .panel h2 { font-size:0.85rem; padding:0.65rem 0.9rem; border-bottom:1px solid var(--border); }
+  .body { padding:0.8rem 0.9rem; }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:0.45rem; }
+  @media (min-width:800px) { .grid4 { grid-template-columns:repeat(4,1fr); } .split { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; } }
+  .stat { background:var(--card); border-radius:8px; padding:0.5rem 0.6rem; }
+  .stat label { display:block; font-size:0.62rem; color:var(--muted); text-transform:uppercase; }
+  .stat .v { font-weight:650; font-size:0.92rem; }
+  input, select, button { background:var(--card); color:var(--text); border:1px solid var(--border); padding:0.5rem 0.6rem; border-radius:8px; font:inherit; }
+  button { background:var(--blue); border:none; font-weight:650; cursor:pointer; }
+  button.secondary { background:transparent; border:1px solid var(--border); }
+  button.sell { background:var(--red); }
+  button.buy { background:var(--green); }
+  .row { margin:0.45rem 0; }
+  .row label { display:block; font-size:0.7rem; color:var(--muted); margin-bottom:0.15rem; }
+  .kv { display:flex; justify-content:space-between; font-size:0.76rem; padding:0.12rem 0; gap:0.5rem; }
+  .kv span:first-child { color:var(--muted); }
+  .msg { font-size:0.75rem; padding:0.45rem 0.6rem; border-radius:8px; margin-top:0.5rem; white-space:pre-wrap; }
+  .msg.err { background:#3f1220; color:#fecdd3; } .msg.ok { background:#052e22; color:#a7f3d0; } .msg.info { background:var(--card); color:var(--muted); }
+  .muted { color:var(--muted); font-size:0.72rem; }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  ol { padding-left:1.1rem; font-size:0.78rem; color:var(--muted); }
+  ol li { margin:0.25rem 0; }
+</style>
+</head>
+<body>
+<div class="banner"><strong>DEVNET TEST TOKENS ONLY.</strong> This page never trades on mainnet and never uses real funds. Phantom: Testnet Mode ON → Solana Devnet. <code>MAINNET_POOL_ENABLED = false</code>.</div>
+<header>
+  <div>
+    <h1>Synthetic Short Pool (Devnet)</h1>
+    <div class="muted">Price the short off live pump.fun / PumpSwap data. Settlement is test USDC on Solana devnet.</div>
+  </div>
+  <div>
+    <a href="meme-trader-pool.html">← Back to Meme Trader</a>
+    <button class="secondary" id="connectBtn" style="margin-left:0.5rem;">Connect Phantom</button>
+  </div>
+</header>
+<div class="layout">
+  <div class="panel">
+    <h2>Devnet setup / test-USDC faucet</h2>
+    <div class="body">
+      <ol>
+        <li>Install Phantom, enable Testnet Mode, switch to Solana Devnet, and airdrop devnet SOL to your wallet.</li>
+        <li>Get 1,000 test USDC from the existing faucet (same mint <code>8L97jbAcXFcYpCP5a4Kc7LeJ4BYhugDLhhHLVRRBc7nT</code>).</li>
+        <li>Deploy the vault (see README), paste the pool address into <code>site/synthetic-short-config.json</code>, and start the keeper so prices stay fresh.</li>
+        <li>Deposit $100 test USDC as pool liquidity, then open a $10 short at 2x against a live pump.fun mint. You can be both LP and trader.</li>
+      </ol>
+      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.55rem;">
+        <button class="secondary" id="faucetBtn">Get 1,000 test USDC</button>
+        <button class="secondary" id="refreshBtn">Refresh</button>
+      </div>
+      <div id="setupMsg" class="msg info">Connect Phantom on devnet to begin.</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>$100 test USDC pool</h2>
+    <div class="body">
+      <div class="grid grid4" id="poolStats"></div>
+      <div class="row"><label>Deposit test USDC</label><input id="depositAmt" type="number" value="100" min="1" step="1"></div>
+      <div class="row"><label>Withdraw LP shares (blank = all free shares)</label><input id="withdrawShares" type="number" min="0" step="any" placeholder="all available"></div>
+      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+        <button id="depositBtn">Deposit</button>
+        <button class="secondary" id="withdrawBtn">Withdraw</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Short a live pump.fun token</h2>
+    <div class="body">
+      <div class="row"><label>Token mint</label><input id="mintInput" placeholder="pump.fun mint address"></div>
+      <div class="grid" id="priceStats"></div>
+      <div class="row"><label>Margin (test USDC)</label><input id="marginAmt" type="number" value="10" min="1" step="1"></div>
+      <div class="row"><label>Leverage</label><select id="levSel"><option value="10000">1x</option><option value="20000" selected>2x</option></select></div>
+      <div class="row"><label>Optional stop (USD, short liquidates if price ≥ stop)</label><input id="stopPx" type="number" step="any" placeholder="optional"></div>
+      <div class="row"><label>Optional take-profit (USD, short liquidates if price ≤ TP)</label><input id="tpPx" type="number" step="any" placeholder="optional"></div>
+      <div class="muted" id="previewLine">$10 margin at 2x = $20 notional. Open/close fee 0.40% each way.</div>
+      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.5rem;">
+        <button class="secondary" id="quoteBtn">Load live price</button>
+        <button class="sell" id="openBtn">Open $10 test short</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Open positions — trader vs pool</h2>
+    <div class="body" id="positions"><div class="muted">No open shorts loaded yet.</div></div>
+  </div>
+</div>
+<script>
+const C = window.SyntheticShortClient;
+if (C.MAINNET_POOL_ENABLED) throw new Error('MAINNET_POOL_ENABLED must stay false');
+const qs = new URLSearchParams(location.search);
+let cfg = null, connection = null, wallet = null, poolState = null, live = null, timer = null;
+
+function $(id) { return document.getElementById(id); }
+function msg(text, kind) { const el = $('setupMsg'); el.className = 'msg ' + (kind || 'info'); el.textContent = text; }
+function fmtUsd(n) { n = Number(n); if (!Number.isFinite(n)) return '—'; if (Math.abs(n) < 0.000001) return '$' + n.toExponential(3); if (Math.abs(n) < 0.01) return '$' + n.toFixed(8); return '$' + n.toFixed(4); }
+function fmtUsdc(units) { return '$' + C.uiFromUsdc(units).toFixed(2); }
+function servicesUrl() { return (qs.get('services') || (cfg && cfg.servicesUrl) || '').replace(/\/$/, ''); }
+
+async function loadCfg() {
+  const r = await fetch(qs.get('config') || 'synthetic-short-config.json', { cache: 'no-store' });
+  const j = await r.json();
+  cfg = j.devnet || j;
+  if (qs.get('pool')) cfg.pool = qs.get('pool');
+  if (qs.get('program')) cfg.programId = qs.get('program');
+  if (qs.get('rpc')) cfg.rpc = qs.get('rpc');
+  C.assertRpcAllowed('devnet', cfg.rpc);
+  connection = new solanaWeb3.Connection(cfg.rpc, 'confirmed');
+  await C.verifyNetwork(connection, 'devnet');
+}
+
+async function connect() {
+  const p = window.phantom?.solana || window.solana;
+  if (!p?.isPhantom) { msg('Phantom is not installed.', 'err'); return; }
+  const r = await p.connect();
+  wallet = r.publicKey;
+  $('connectBtn').textContent = 'Phantom: ' + wallet.toString().slice(0, 4) + '…' + wallet.toString().slice(-4);
+  await refresh();
+}
+
+function signer() {
+  const p = window.phantom?.solana || window.solana;
+  return C.phantomSigner(p, wallet);
+}
+
+async function session() {
+  if (!wallet) throw Error('Connect Phantom first');
+  if (!cfg.pool) throw Error('Set pool in synthetic-short-config.json after deploy');
+  return new C.Session({ connection, programId: cfg.programId, pool: cfg.pool, signer: signer(), network: 'devnet' });
+}
+
+async function refresh() {
+  try {
+    if (!cfg) await loadCfg();
+    if (!cfg.pool) { msg('Program is ready to deploy. After initialize_pool, put the pool address in synthetic-short-config.json.', 'info'); return; }
+    const poolPk = new solanaWeb3.PublicKey(cfg.pool);
+    const info = await connection.getAccountInfo(poolPk);
+    if (!info) throw Error('Pool account not found on devnet');
+    poolState = C.decodePool(info.data);
+    const vaultInfo = await connection.getAccountInfo(poolState.vault);
+    const vaultBal = vaultInfo ? C.decodeTokenAmount(vaultInfo.data) : 0n;
+    const free = poolState.lpAssets > poolState.reserved ? poolState.lpAssets - poolState.reserved : 0n;
+    $('poolStats').innerHTML = [
+      ['Vault USDC', fmtUsdc(vaultBal)],
+      ['LP assets', fmtUsdc(poolState.lpAssets)],
+      ['Reserved OI payout', fmtUsdc(poolState.reserved)],
+      ['Available capacity', fmtUsdc(free)],
+      ['Total OI', fmtUsdc(poolState.totalOi)],
+      ['Locked margin', fmtUsdc(poolState.lockedMargin)],
+      ['Open fee / close fee', (poolState.openFeeBps / 100).toFixed(2) + '% / ' + (poolState.closeFeeBps / 100).toFixed(2) + '%'],
+      ['Paused', poolState.paused ? 'YES' : 'no'],
+    ].map(([k, v]) => `<div class="stat"><label>${k}</label><div class="v">${v}</div></div>`).join('');
+    await loadPositions();
+    msg('Pool loaded on devnet. Vault ' + fmtUsdc(vaultBal) + ', reserved ' + fmtUsdc(poolState.reserved) + '.', 'ok');
+  } catch (e) { msg(String(e.message || e), 'err'); }
+}
+
+async function quote() {
+  const mint = $('mintInput').value.trim();
+  if (!mint) throw Error('Enter a pump.fun mint');
+  let j = null;
+  const base = servicesUrl();
+  if (base) {
+    try { const r = await fetch(base + '/synthetic/price?mint=' + encodeURIComponent(mint), { cache: 'no-store' }); if (r.ok) j = await r.json(); } catch (e) {}
+  }
+  if (!j) {
+    const r = await fetch('https://api.dexscreener.com/tokens/v1/solana/' + mint);
+    const pairs = await r.json();
+    const p = (Array.isArray(pairs) ? pairs : []).find(x => Number(x.priceUsd) > 0);
+    if (!p) throw Error('No live price');
+    j = { usd: Number(p.priceUsd), source: 'dexscreener-browser' };
+  }
+  live = j;
+  let onchain = null;
+  if (cfg.pool) {
+    try {
+      const market = await C.marketPda(cfg.programId, cfg.pool, mint);
+      const info = await connection.getAccountInfo(market);
+      if (info) onchain = C.decodeMarket(info.data);
+    } catch (e) {}
+  }
+  $('priceStats').innerHTML = [
+    ['Live spot', fmtUsd(j.usd)],
+    ['Source', j.source || '—'],
+    ['On-chain TWAP', onchain ? fmtUsd(C.priceToUsd(onchain.twapPrice)) : 'not posted yet'],
+    ['Price age', onchain && onchain.updatedAt ? Math.max(0, Math.floor(Date.now() / 1000) - Number(onchain.updatedAt)) + 's' : '—'],
+  ].map(([k, v]) => `<div class="stat"><label>${k}</label><div class="v">${v}</div></div>`).join('');
+  return j;
+}
+
+async function ensureAta(owner, mint) {
+  const addr = await C.ata(owner, mint);
+  const info = await connection.getAccountInfo(addr);
+  return { addr, ix: info ? null : C.createAtaIdempotentIx(wallet, owner, mint, addr) };
+}
+
+async function deposit() {
+  const s = await session();
+  const pool = await s.loadPool();
+  const amount = C.usdcFromUi($('depositAmt').value);
+  const ata = await ensureAta(wallet, pool.usdcMint);
+  const lp = await C.lpPda(cfg.programId, cfg.pool, wallet);
+  const ixs = [];
+  if (ata.ix) ixs.push(ata.ix);
+  ixs.push(C.ixDeposit(cfg.programId, wallet, cfg.pool, pool.vault, pool.usdcMint, ata.addr, lp).build(amount));
+  const sig = await s.send(ixs);
+  msg('Deposit confirmed: ' + sig, 'ok');
+  await refresh();
+}
+
+async function withdraw() {
+  const s = await session();
+  const pool = await s.loadPool();
+  const lpAddr = await C.lpPda(cfg.programId, cfg.pool, wallet);
+  const lpInfo = await connection.getAccountInfo(lpAddr);
+  if (!lpInfo) throw Error('No LP position');
+  const lp = C.decodeLp(lpInfo.data);
+  let shares = $('withdrawShares').value ? BigInt($('withdrawShares').value) : lp.shares;
+  const ata = await ensureAta(wallet, pool.usdcMint);
+  const ixs = [];
+  if (ata.ix) ixs.push(ata.ix);
+  ixs.push(C.ixWithdraw(cfg.programId, wallet, cfg.pool, pool.vault, ata.addr, lpAddr, shares));
+  const sig = await s.send(ixs);
+  msg('Withdraw confirmed: ' + sig, 'ok');
+  await refresh();
+}
+
+async function openShort() {
+  const s = await session();
+  const pool = await s.loadPool();
+  const mint = $('mintInput').value.trim();
+  await quote();
+  const market = await C.marketPda(cfg.programId, cfg.pool, mint);
+  const margin = C.usdcFromUi($('marginAmt').value || '10');
+  const lev = Number($('levSel').value);
+  const stop = $('stopPx').value ? C.usdToPrice($('stopPx').value) : 0n;
+  const tp = $('tpPx').value ? C.usdToPrice($('tpPx').value) : 0n;
+  const position = await C.shortPda(cfg.programId, cfg.pool, wallet, pool.nextPositionId);
+  const ata = await ensureAta(wallet, pool.usdcMint);
+  const ixs = [];
+  if (ata.ix) ixs.push(ata.ix);
+  ixs.push(C.ixOpenShort(cfg.programId, wallet, cfg.pool, market, pool.vault, ata.addr, position, margin, lev, stop, tp));
+  const sig = await s.send(ixs);
+  msg('Short opened: ' + sig, 'ok');
+  await refresh();
+}
+
+async function closeShort(positionPk, mint) {
+  const s = await session();
+  const pool = await s.loadPool();
+  const market = await C.marketPda(cfg.programId, cfg.pool, mint);
+  const ata = await ensureAta(wallet, pool.usdcMint);
+  const ixs = [];
+  if (ata.ix) ixs.push(ata.ix);
+  ixs.push(C.ixCloseShort(cfg.programId, wallet, cfg.pool, market, positionPk, pool.vault, ata.addr));
+  const sig = await s.send(ixs);
+  msg('Short closed: ' + sig, 'ok');
+  await refresh();
+}
+
+async function loadPositions() {
+  if (!cfg.pool || !wallet) { $('positions').innerHTML = '<div class="muted">Connect Phantom to load positions.</div>'; return; }
+  const programId = new solanaWeb3.PublicKey(cfg.programId);
+  const pool = new solanaWeb3.PublicKey(cfg.pool);
+  const accs = await connection.getProgramAccounts(programId, { filters: [{ memcmp: { offset: 8, bytes: pool.toBase58() } }] });
+  const rows = [];
+  for (const a of accs) {
+    try {
+      const p = C.decodeShort(a.account.data);
+      if (!p.open || !p.trader.equals(wallet)) continue;
+      const marketPk = await C.marketPda(cfg.programId, cfg.pool, p.mint);
+      const mi = await connection.getAccountInfo(marketPk);
+      const m = mi ? C.decodeMarket(mi.data) : null;
+      const mark = m ? C.markPrice(m.spotPrice, m.twapPrice) : p.entryPrice;
+      const pnl = C.applyPayoutCap(C.shortPnl(p.notional, p.entryPrice, mark), p.reservedPayout);
+      const traderU = Number(pnl) / 1e6;
+      const poolU = -traderU;
+      rows.push(`<div class="split" style="border-top:1px solid var(--border);padding:0.55rem 0;">
+        <div>
+          <div class="kv"><span>Mint</span><span>${p.mint.toBase58()}</span></div>
+          <div class="kv"><span>Margin / notional</span><span>${fmtUsdc(p.margin)} / ${fmtUsdc(p.notional)}</span></div>
+          <div class="kv"><span>Entry / mark</span><span>${fmtUsd(C.priceToUsd(p.entryPrice))} / ${fmtUsd(C.priceToUsd(mark))}</span></div>
+          <div class="kv"><span>Trader unrealized P&amp;L</span><span class="${traderU >= 0 ? 'pos' : 'neg'}">${traderU >= 0 ? '+' : ''}${traderU.toFixed(4)} USDC</span></div>
+        </div>
+        <div>
+          <div class="kv"><span>Pool unrealized P&amp;L</span><span class="${poolU >= 0 ? 'pos' : 'neg'}">${poolU >= 0 ? '+' : ''}${poolU.toFixed(4)} USDC</span></div>
+          <div class="kv"><span>Reserved payout</span><span>${fmtUsdc(p.reservedPayout)}</span></div>
+          <div class="kv"><span>Leverage</span><span>${(p.leverageBps / 10000).toFixed(2)}x</span></div>
+          <button class="buy" data-close="${a.pubkey.toBase58()}" data-mint="${p.mint.toBase58()}">Close short</button>
+        </div>
+      </div>`);
+    } catch (e) {}
+  }
+  $('positions').innerHTML = rows.join('') || '<div class="muted">No open shorts for this wallet.</div>';
+  $('positions').querySelectorAll('[data-close]').forEach(btn => btn.onclick = () => closeShort(btn.dataset.close, btn.dataset.mint).catch(e => msg(e.message, 'err')));
+}
+
+$('connectBtn').onclick = () => connect().catch(e => msg(e.message, 'err'));
+$('refreshBtn').onclick = () => refresh();
+$('quoteBtn').onclick = () => quote().catch(e => msg(e.message, 'err'));
+$('depositBtn').onclick = () => deposit().catch(e => msg(e.message, 'err'));
+$('withdrawBtn').onclick = () => withdraw().catch(e => msg(e.message, 'err'));
+$('openBtn').onclick = () => openShort().catch(e => msg(e.message, 'err'));
+$('faucetBtn').onclick = async () => {
+  try {
+    if (!wallet) throw Error('Connect Phantom first');
+    const base = servicesUrl();
+    if (!base) throw Error('servicesUrl missing');
+    const r = await fetch(base + '/faucet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner: wallet.toString() }) });
+    const j = await r.json();
+    if (!r.ok) throw Error(j.error || 'faucet failed');
+    msg('Faucet sent ' + j.usdc + ' test USDC. Sig: ' + j.sig, 'ok');
+  } catch (e) { msg(e.message, 'err'); }
+};
+$('marginAmt').oninput = $('levSel').onchange = () => {
+  const m = Number($('marginAmt').value || 0), lev = Number($('levSel').value) / 10000;
+  $('previewLine').textContent = '$' + m.toFixed(2) + ' margin at ' + lev + 'x = $' + (m * lev).toFixed(2) + ' notional. Open/close fee 0.40% each way.';
+};
+
+loadCfg().then(refresh).catch(e => msg(e.message, 'err'));
+timer = setInterval(() => { if (cfg && cfg.pool) refresh(); if ($('mintInput').value.trim()) quote().catch(() => {}); }, 8000);
+</script>
+</body>
+</html>

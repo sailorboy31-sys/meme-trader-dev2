@@ -13,8 +13,10 @@ Fix: status now uses the same PDA `getMultipleAccounts` check as the lock, again
   (measured: ATA derivation ≈ 0.7 ms, swap tx build + sign ≈ 0.4 ms).
 - `src/track-core.js` — the same tracking rules as the box version.
 
-Endpoints: `GET /health /status /test/price /test/track-token`, `POST /price/refresh /test/price /test/track-token
+Endpoints: `GET /health /status /pyth/status /test/price /test/track-token /synthetic/price`, `POST /price/refresh /test/price /test/track-token
 /faucet /desk/swap /rpc`.
+
+`GET /synthetic/price?mint=` is a **read-only** pump.fun bonding-curve / PumpSwap (then DexScreener/Jupiter) quote for the Synthetic Short Pool UI. It never sends a mainnet transaction and does not change the existing desk, faucet, or MEME keeper.
 
 ## Devnet RPC (important)
 `api.devnet.solana.com` refuses requests from Cloudflare Workers (HTTP 403 "Your IP or provider is blocked").

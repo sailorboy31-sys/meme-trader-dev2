@@ -1,0 +1,19 @@
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+synthetic_short_vault = "26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg"
+
+[programs.devnet]
+synthetic_short_vault = "26azoz7mdm5JVRFimUtYvHPWRUZkzVg44UFjEa6vukjg"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test -p synthetic-short-vault --lib && node programs/synthetic-short-vault/tests/localnet.mjs"
+
+[toolchain]
+anchor_version = "0.31.1"

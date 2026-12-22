@@ -2,6 +2,6 @@
   "name": "meme-trader-devnet-worker",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "wrangler dev", "deploy": "wrangler deploy", "test": "node test/solana-lite.test.mjs" },
+  "scripts": { "dev": "wrangler dev", "deploy": "wrangler deploy", "test": "node test/solana-lite.test.mjs && node test/synthetic-price.test.mjs" },
   "devDependencies": { "wrangler": "^4.171.0" }
 }

@@ -12,6 +12,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as S from './solana-lite.js';
 import * as T from './track-core.js';
+import { readSyntheticPrice } from './synthetic-price.js';
 
 const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
 const PYTH_RECEIVER = 'rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ';
@@ -51,7 +52,12 @@ export default {
     let res;
     try {
       if (url.pathname === '/rpc') res = await rpcProxy(req, env);
-      else if (url.pathname === '/' && req.method === 'GET') res = json(200, { ok: true, service: 'meme-trader devnet services (test tokens only)', endpoints: ['/health', '/status', '/pyth/status', '/test/price', '/test/track-token', '/price/refresh', '/faucet', '/desk/swap', '/rpc'] });
+      else if (url.pathname === '/synthetic/price' && req.method === 'GET') {
+        const mint = url.searchParams.get('mint') || '';
+        try { res = json(200, await readSyntheticPrice(mint)); }
+        catch (e) { res = json(e.status || 502, { error: String(e.message || e).slice(0, 200), readOnly: true, mainnetTx: false }); }
+      }
+      else if (url.pathname === '/' && req.method === 'GET') res = json(200, { ok: true, service: 'meme-trader devnet services (test tokens only)', endpoints: ['/health', '/status', '/pyth/status', '/test/price', '/test/track-token', '/price/refresh', '/faucet', '/desk/swap', '/rpc', '/synthetic/price'] });
       else {
         const stub = env.KEEPER.get(env.KEEPER.idFromName('main'));
         const h = new Headers(req.headers); h.set('x-client-ip', req.headers.get('CF-Connecting-IP') || '?');

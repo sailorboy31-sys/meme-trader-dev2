@@ -16,6 +16,18 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/*.yml
+!/programs/
+!/programs/**
+!/keeper/
+!/keeper/**
+!/Anchor.toml
+!/Cargo.toml
+!/Cargo.lock
+!/site/synthetic-short.html
+!/site/synthetic-short-client.js
+!/site/synthetic-short-config.json
+!/site/test/
+!/site/test/**
 # Never commit (even if allowlisted above): keys, local secrets, tool state
 .dev.vars
 .dev.vars.*
@@ -29,3 +41,9 @@ id.json
 state-devnet/
 node_modules/
 .wrangler/
+**/target/
+**/*.so
+**/test-ledger/
+**/.anchor/
+keeper/.env
+keeper/node_modules/
